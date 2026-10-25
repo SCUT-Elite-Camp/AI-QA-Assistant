@@ -1,5 +1,15 @@
 # AI 智能问答助手 · Web/BFF
 
+2026-10-23：配置独立 `REDIS_CACHE_URL` 与 `CACHE_SIGNING_KEY` 后，
+`MEMORY_CACHE_ENABLED=true` 支持原始多轮记录缓存；命中仍核实当前消息清单、归属和来源。
+新消息仅补取缺失正文。见[缓存运行与迁移](../docs/scaling/redis-content-cache.md)。
+
+2026-10-22：可选多实例模式使用 PostgreSQL、Redis 共享会话/限流与可续传任务。
+Chat/选中文本提交返回 202，由独立 Worker 执行；页面订阅阶段进度，最终结果保留来源释放检查。
+默认仍为原本地模式。先按[运行手册](../docs/scaling/redis-multi-instance-runbook.md)迁移和配置，
+再启用 `MULTI_INSTANCE_ENABLED=true`；`pnpm build` 在配置 `DATABASE_URL` 时只构建，PG 迁移必须显式执行。
+[实施记录](../docs/scaling/redis-multi-instance-implementation-20261022.md)区分协议通过与一万连接未通过的容量结果。
+
 2026-10-15：按用户要求，普通聊天和主题浏览直接读取已保存的快照，不再同步回源验证。列表、详情、收藏、主题摘要/文档列表/对话树继续检查本地账号、聊天归属和主题成员。来源更新或撤权不自动隐藏这些历史快照；再次问答、Memory 复用及引用原文 Reader 的实时校验保留。
 
 基于 **Vue 3 + TypeScript + Nuxt UI + AI SDK + Nitro** 的全栈智能问答应用。
@@ -203,6 +213,11 @@ AGENT_INTERNAL_TOKEN=<server-only-internal-token>
 
 Research 已移除前端可执行 Mock，统一调用真实 BFF/Agent harness。计划审批后并行探索，
 Reviewer 不通过时由独立 Agent 修订并复审，主 Agent 确认后才发布。
+2026-10-21：新计划使用 `discovery`；初步方向/探索假设取代强制必答清单，后续分工可在
+批准目录内调整。计划编辑支持资源限制，修改预算同样产生新版本并重新审批。研究子 Agent
+交付章节及明确的原子断言，独立综合子 Agent 写整体结论。报告复用 Thinking 断言下划线、
+多断言/多原文查看和精确引用 Reader；修改后重新绑定位置、重新审阅。进度展示探索决定和
+运行时逐 Agent 账目。契约见 [Discovery architecture](../agent/docs/research_discovery_architecture.md)。
 本地 Agent 可设置 `RESEARCH_DEVELOPMENT_MODE=true`、`HOST=127.0.0.1`，
 使已登录且启用的用户拥有整个 Research 文件目录的访问权。此开关不由浏览器传入。
 
@@ -234,4 +249,4 @@ underlines/dialogs provide the source entry point. The saved answer, citation
 records and character offsets remain intact for verification, history and Reader;
 only rendering hides the known markers, leaving literal code indices untouched.
 Legacy answers without valid claim metadata retain their citation controls, and
-Research citation rendering is unchanged.
+Research atomic claims reuse this markup and Reader; saved legacy reports retain their citation rendering.

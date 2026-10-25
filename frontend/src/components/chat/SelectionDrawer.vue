@@ -3,6 +3,7 @@ import { ref, computed, watch, shallowRef, nextTick, onMounted, onBeforeUnmount 
 import { $fetch } from 'ofetch'
 import { Chat } from '@ai-sdk/vue'
 import { DefaultChatTransport, type UIMessage } from 'ai'
+import { createResumableChatFetch,cancelActiveRuntimeChat } from '../../utils/resumableChat'
 import { useClipboard } from '@vueuse/core'
 import { getTextFromMessage } from '@nuxt/ui/utils/ai'
 import { useRouter } from 'vue-router'
@@ -44,6 +45,7 @@ function createChat() {
   return new Chat({
     transport: new DefaultChatTransport({
       api: '/api/chats/temp-ask',
+      fetch:createResumableChatFetch(true),
       headers: { [headerName]: csrf() },
       body: () => ({
         selectedText: props.selectedText,
@@ -72,6 +74,15 @@ function createChat() {
 }
 
 const chatInstance = shallowRef(createChat())
+
+async function stopSelectionResponse(){
+  if(tempChatId.value){
+    try{await cancelActiveRuntimeChat(tempChatId.value,{[headerName]:csrf()})}catch{
+      toast.add({description:'The cancellation request could not be confirmed.',color:'error'});return
+    }
+  }
+  chatInstance.value.stop()
+}
 
 const messages = computed(() => chatInstance.value.messages || [])
 const status = computed(() => chatInstance.value.status)
@@ -284,7 +295,7 @@ async function handleSaveStandalone() {
               :aria-label="busy ? 'Stop selection response' : 'Send selection question'"
               :disabled="!busy && !input.trim()"
               class="size-8 rounded-full flex items-center justify-center bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:opacity-80 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2"
-              @click="busy && chatInstance.stop()"
+              @click="busy && stopSelectionResponse()"
             >
               <UIcon :name="busy ? 'i-lucide-square' : 'i-lucide-arrow-up'" class="size-4" />
             </button>

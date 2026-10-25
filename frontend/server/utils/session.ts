@@ -1,4 +1,9 @@
 import { useSession, type HTTPEvent, type Session } from 'nitro/h3'
+import { multiInstanceEnabled } from './sharedRuntime'
+import { useRedisSession } from './redisSession'
+import { runtimeExecution } from './runtimeExecution'
+import { getSessionCookieSecure,assertSessionTransport } from './sessionTransport'
+export { getSessionCookieSecure } from './sessionTransport'
 
 export interface UserSession extends Session {
   user?: {
@@ -12,7 +17,6 @@ export interface UserSession extends Session {
     departmentIds?: string[]
   }
 }
-
 export function getSessionSecret (environment: Record<string, string | undefined> = process.env): string {
   const configuredSecret = environment.SESSION_SECRET?.trim()
   if (configuredSecret) return configuredSecret
@@ -25,6 +29,16 @@ export function getSessionSecret (environment: Record<string, string | undefined
 }
 
 export function useUserSession (event: HTTPEvent) {
+  const execution = runtimeExecution.getStore()
+  if (execution) {
+    return Promise.resolve({ id: execution.runId, data: { user: { id: execution.actorId, name: '', username: '', avatar: '' } } as UserSession,
+      update: async () => { throw new Error('execution_cannot_update_session') }, clear: async () => { throw new Error('execution_cannot_clear_session') } })
+  }
+  if (multiInstanceEnabled() || process.env.SESSION_STORE === 'redis') {
+    const secure=getSessionCookieSecure()
+    assertSessionTransport(event,secure)
+    return useRedisSession(event, secure)
+  }
   return useSession<UserSession>(event, {
     name: 'qa_session',
     password: getSessionSecret(),
@@ -35,10 +49,4 @@ export function useUserSession (event: HTTPEvent) {
       path: '/'
     }
   })
-}
-
-export function getSessionCookieSecure(environment: Record<string, string | undefined> = process.env): boolean {
-  const explicit = environment.SESSION_COOKIE_SECURE
-  if (explicit !== undefined && !['true', 'false'].includes(explicit)) throw new Error('Invalid SESSION_COOKIE_SECURE')
-  return explicit === undefined ? environment.NODE_ENV === 'production' : explicit === 'true'
 }

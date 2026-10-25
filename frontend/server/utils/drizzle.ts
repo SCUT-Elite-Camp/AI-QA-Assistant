@@ -1,5 +1,8 @@
 import { drizzle } from 'drizzle-orm/libsql'
 import { createClient } from '@libsql/client'
+import { drizzle as postgresDrizzle } from 'drizzle-orm/node-postgres'
+import { Pool } from 'pg'
+import * as postgresSchema from '../database/schema.pg'
 
 import * as schema from '../database/schema'
 import { recordDbQuery } from './metrics'
@@ -7,7 +10,14 @@ import { logger } from './logger'
 
 export { sql, eq, and, or, asc, desc, inArray } from 'drizzle-orm'
 
-export const tables = schema
+export const tables = (process.env.DATABASE_URL ? postgresSchema : schema) as typeof schema
+let _pgPool: Pool | undefined
+
+/** Native PostgreSQL raw queries, isolated from the legacy SQLite type surface. */
+export async function executeSharedSql(db: unknown, query: import('drizzle-orm').SQL) {
+  if (!process.env.DATABASE_URL) throw new Error('shared_sql_requires_postgresql')
+  return (db as { execute(query: import('drizzle-orm').SQL): Promise<{ rows: Record<string, unknown>[] }> }).execute(query)
+}
 
 let _db: (ReturnType<typeof drizzle<typeof schema>> & { $client: ReturnType<typeof createClient> }) | undefined
 let _schemaReady: Promise<void> | undefined
@@ -21,6 +31,10 @@ export function resolveRuntimeDatabaseUrl(
   cwd = process.cwd()
 ): string {
   const configuredUrl = environment.TURSO_DATABASE_URL?.trim()
+  if (environment.DATABASE_URL?.trim()) {
+    if (!/^postgres(?:ql)?:\/\//.test(environment.DATABASE_URL)) throw new Error('DATABASE_URL_requires_postgresql')
+    return environment.DATABASE_URL.trim()
+  }
   if (configuredUrl) return configuredUrl
 
   if (environment.NODE_ENV !== 'development') {
@@ -33,6 +47,14 @@ export function resolveRuntimeDatabaseUrl(
 export function useDrizzle() {
   if (!_db) {
     const databaseUrl = resolveRuntimeDatabaseUrl()
+    if (/^postgres(?:ql)?:\/\//.test(databaseUrl)) {
+      _pgPool = new Pool({ connectionString: databaseUrl, max: 20, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 })
+      // The two native schemas expose the same application data contract.
+      // Keep the existing repository surface typed while using native Pg SQL.
+      _db = postgresDrizzle(_pgPool, { schema: postgresSchema }) as unknown as NonNullable<typeof _db>
+      _schemaReady = Promise.resolve()
+      return _db
+    }
     if (!process.env.TURSO_DATABASE_URL?.trim()) {
       fs.mkdirSync(path.resolve(process.cwd(), '.data'), { recursive: true })
     }
@@ -74,7 +96,7 @@ export function useDrizzle() {
 
     _schemaReady = Promise.resolve()
   }
-  return _db
+  return _db!
 }
 
 export function resetDrizzleForTests(): void {
@@ -82,8 +104,11 @@ export function resetDrizzleForTests(): void {
     throw new Error('resetDrizzleForTests is only available in tests')
   }
 
-  _db?.$client.close()
+  if (_pgPool) { void _pgPool.end(); _pgPool = undefined }
+  else _db?.$client.close()
   _db = undefined
+  _client = undefined
+  _schemaReady = undefined
 }
 
 async function ensureLocalSchema(client: ReturnType<typeof createClient>) {
@@ -91,6 +116,7 @@ async function ensureLocalSchema(client: ReturnType<typeof createClient>) {
     await client.execute('PRAGMA journal_mode=WAL')
   }
   await client.execute('PRAGMA busy_timeout=5000')
+  await client.execute("CREATE TABLE IF NOT EXISTS application_resources (name TEXT PRIMARY KEY NOT NULL,kind TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>0),content_hash TEXT NOT NULL,payload_json TEXT NOT NULL,updated_at INTEGER NOT NULL)")
   await ensureColumns(client, 'users', [
     ['role', "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'"],
     ['disabled', 'ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0'],
@@ -246,6 +272,7 @@ async function ensureColumns(
 
 export async function ensureDrizzleReady() {
   useDrizzle()
+  if (_pgPool) { await _pgPool.query('SELECT 1 FROM users LIMIT 1'); return }
   if (!_client) {
     throw new Error('Database client is not initialized')
   }
@@ -255,6 +282,7 @@ export async function ensureDrizzleReady() {
 
 export async function reconcileDrizzleSchema() {
   useDrizzle()
+  if (_pgPool) { await _pgPool.query('SELECT 1 FROM users LIMIT 1'); return }
   await _schemaReady
   if (!_client) {
     throw new Error('Database client is not initialized')

@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 from functools import lru_cache
+from .sql_database import connect_database, shared_database_url, postgres_url
 
 
 @lru_cache(maxsize=8)
 def _store_at(path: str):
-    return AttachmentStore(Path(path))
+    return AttachmentStore(path)
 
 
 def get_private_file_store():
@@ -20,7 +22,7 @@ def get_private_file_store():
     from data_persistence.file_settings import AttachmentSettings
 
     settings = AttachmentSettings.from_env()
-    return _store_at(str(settings.data_dir / "attachments.sqlite3"))
+    return _store_at(shared_database_url() or str(settings.data_dir / "attachments.sqlite3"))
 
 
 class AttachmentStore:
@@ -39,8 +41,10 @@ class AttachmentStore:
         "deleted": set(),
     }
 
-    def __init__(self, database: Path):
-        database.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, database: Path | str):
+        if not postgres_url(str(database)):
+            database = Path(database)
+            database.parent.mkdir(parents=True, exist_ok=True)
         self.database = database
         self._local = threading.local()
         self._initialize()
@@ -48,7 +52,7 @@ class AttachmentStore:
     def connection(self) -> sqlite3.Connection:
         connection = getattr(self._local, "connection", None)
         if connection is None:
-            connection = sqlite3.connect(self.database, timeout=30, check_same_thread=False)
+            connection = connect_database(self.database, namespace="private_files", timeout=30)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA foreign_keys=ON")
@@ -57,6 +61,10 @@ class AttachmentStore:
 
     def _initialize(self) -> None:
         db = self.connection()
+        if postgres_url(str(self.database)) and os.getenv('AI_QA_SCHEMA_MIGRATION')!='true':
+            db.execute('SELECT id,vector_ref FROM attachments LIMIT 0')
+            db.execute('SELECT attachment_id,payload FROM parsed_documents LIMIT 0')
+            return
         db.executescript("""
         CREATE TABLE IF NOT EXISTS attachments (
           id TEXT PRIMARY KEY, filename TEXT NOT NULL, mime_type TEXT NOT NULL,

@@ -1,5 +1,17 @@
 # agent-layer
 
+2026-10-23: optional caches cover enterprise recall candidates, hot JSON
+projections and versioned prompts/rules/labels/constants. Memory caching belongs
+to the BFF; Agent does not restore history by session ID. See the
+[cache contract](../docs/scaling/redis-content-cache.md).
+
+2026-10-22: opt-in `MULTI_INSTANCE_ENABLED=true` shares PostgreSQL permission,
+Research/private metadata and graph checkpoints. Independent `python -m cluster_worker
+relay|chat|research` processes consume Redis Streams; the embedded Research dispatcher
+is disabled in this mode. Run explicit Web/Agent migrations first. Workers require
+exported deployment environment variables. See the [multi-instance runbook](../docs/scaling/redis-multi-instance-runbook.md)
+and [verification limits](../docs/scaling/redis-multi-instance-implementation-20261022.md).
+
 `agent-layer` 是 AI 智能问答项目的 Agent 层。当前 CP2 版本在 CP1 单轮 RAG
 链路上增加了受信任的持久记忆上下文、`QueryPlan` 公共输入契约和有界多轮工具调用循环，
 并继续通过 Tool Layer 与 OpenAI-compatible LLM 接口完成跨层集成。

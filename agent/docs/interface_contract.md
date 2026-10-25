@@ -1,5 +1,35 @@
 # Web-Agent Interface Contract
 
+2026-10-23: optional caches store raw BFF Memory, enterprise candidates, hot
+projections and versioned templates/dictionaries. Current identity, ownership,
+permissions and source hashes remain checked; internal DTOs are unchanged.
+See the [cache contract](../../docs/scaling/redis-content-cache.md).
+
+2026-10-22: opt-in shared mode adds durable Chat/Research execution, Redis session
+revocation, atomic admission and resumable BFF SSE. Internal execution headers
+`X-Execution-ID/Fence/Token` propagate only on authenticated server requests;
+current identity/source permissions and version/hash gates still run. Agent APIs
+do not accept browser authorization contexts. Local mode keeps existing streaming
+behavior. Exact paths, migration and failure handling are in the
+[multi-instance contract](../../docs/scaling/redis-multi-instance-runbook.md).
+
+2026-10-21 Research: new plans use execution_mode=discovery; coordinator/legacy
+plans are historical and cannot resume. Initial tasks contain hypotheses and starting
+files, never generated mandatory acceptance criteria. The frozen catalogue remains
+the authorization boundary; runtime-coordinated branches may reassign inside it.
+Report adds atomic_claims (explicit propositions, Unicode-code-point anchors,
+conditions/basis and version/hash/quote-bound supports), offset_encoding and
+exploration_stop_reason. Audit v3 requires atomic semantic checks plus whole-text
+review, including unmarked facts and compound propositions. Snapshot/trace expose
+chapters, exploration_decisions and program-owned agent_meters. Actual resource
+usage is never accepted from a model package. The exact report and claim set must
+match the passed review and final approval. Saved reports retain legacy rendering.
+Plan revisions accept optional budget (a full ResearchBudget); omission retains
+the current budget. Budget changes require a new approval version. ReportSpec
+adds optional max_words, enforced by runtime in addition to semantic review.
+See [Discovery architecture](research_discovery_architecture.md) and
+[budgets](research_generation_budget.md).
+
 2026-10-20：Fact 实现已移除，包括提议、确认、撤销、固定命令召回、API、界面、配置开关和模型上下文。当前会话记忆只包含 Snapshot 与 Tail；Topic 摘要独立保留。历史 Fact 设计与迁移仅供追溯，现存 `memory_facts` 表不再由应用读写，本次不清空运行数据库。Web 与 Agent 必须同步更新；旧 `facts` / `fact_proposals` / `recall` 字段不再属于内部契约。
 
 2026-10-19: the internal [verification context constructor](verification_context.md)

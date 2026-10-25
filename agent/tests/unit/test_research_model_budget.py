@@ -27,7 +27,7 @@ def test_reasoning_budget_adds_visible_output_and_does_not_mutate_payload(monkey
                'messages': [{'role': 'system', 'content': 'Return json only.'}]}
     sent = with_completion_budget(payload, model='openai/gpt-oss-120b')
     assert sent['max_tokens'] == 4272
-    assert '1200 tokens' in sent['messages'][0]['content']
+    assert '1200 final-output tokens' in sent['messages'][0]['content']
     assert payload['max_tokens'] == 1200
     assert payload['messages'][0]['content'] == 'Return json only.'
 
@@ -87,16 +87,16 @@ def test_control_thinking_option_preserves_explorer_and_global_defaults(monkeypa
 
 
 @pytest.mark.parametrize('content', [
-    '{"type":"json_object","content":{"findings":[],"missing":["No verified evidence."]}}',
-    '{"type":"json_object","findings":[],"missing":["No verified evidence."]}',
-    '{"action":"finish","findings":[],"missing":["No verified evidence."]}',
+    '{"type":"json_object","content":{"chapter":{}}}',
+    '{"type":"json_object","chapter":{}}',
+    '{"action":"finish","chapter":{}}',
 ])
 def test_provider_format_envelope_normalizes_without_inventing_evidence(monkeypatch, content):
     from deep_research.team import ResearchRoleModel
     model = ResearchRoleModel(api_base='https://model.test', api_key='test', model='deepseek-test')
     monkeypatch.setattr(model.client, '_chat', lambda p: choice(content))
     result = model.json('explorer', 'Finish from originals.', {})
-    assert result == {'action': 'finish', 'findings': [], 'missing': ['No verified evidence.']}
+    assert result == {'action': 'finish', 'chapter': {}}
 
 
 def test_truncated_reviewer_stages_verdict_with_reasoning_and_original_inputs_preserved(monkeypatch):

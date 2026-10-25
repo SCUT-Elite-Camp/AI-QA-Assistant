@@ -3,9 +3,11 @@ import { isMethod } from 'nitro/h3'
 import { useUserSession } from '../../utils/session'
 import { useDrizzle, tables, eq } from '../../utils/drizzle'
 import { isLocalDevelopmentRequest } from '../../utils/developmentAccess'
+import { requireCsrf } from '../../utils/attachmentAuth'
 
 export default defineHandler(async (event) => {
   if (isMethod(event, 'DELETE')) {
+    requireCsrf(event)
     const session = await useUserSession(event)
     await session.clear()
     return { success: true }

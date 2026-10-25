@@ -4,8 +4,9 @@ import type {
 } from '../database/schema'
 import { tables, useDrizzle } from './drizzle'
 import type { EvidenceProvenance } from './sourceAccess'
+import { cacheFlag,readContentCache,writeContentCache } from './contentCache'
 
-type Database = NonNullable<ReturnType<typeof useDrizzle>>
+type Database = Pick<ReturnType<typeof useDrizzle>, 'select'|'insert'|'update'|'delete'|'query'|'transaction'>
 type MemorySnapshotRecord = typeof tables.memorySnapshots.$inferSelect
 type MessageRecord = typeof tables.messages.$inferSelect
 
@@ -170,6 +171,21 @@ export async function getActiveSnapshot(
 ): Promise<MemorySnapshotDto | undefined> {
   await requireOwnedChat(db, input.actorUserId, input.chatId)
 
+  if(cacheFlag('MEMORY_CACHE_ENABLED')){
+    const [head]=await db.select({id:tables.memorySnapshots.id,version:tables.memorySnapshots.version})
+      .from(tables.memorySnapshots).where(and(eq(tables.memorySnapshots.userId,input.actorUserId),eq(tables.memorySnapshots.chatId,input.chatId),eq(tables.memorySnapshots.historyRevision,input.historyRevision),eq(tables.memorySnapshots.status,'ACTIVE')))
+      .orderBy(desc(tables.memorySnapshots.version)).limit(1)
+    if(!head)return undefined
+    const identity=memoryCacheIdentity(input,{snapshotId:head.id,version:head.version})
+    const [cached]=await readContentCache<MemorySnapshotDto>('memory',[identity])
+    if(cached && cached.id===head.id && cached.chatId===input.chatId && cached.historyRevision===input.historyRevision && cached.version===head.version && cached.status==='ACTIVE')return {...cached,createdAt:new Date(cached.createdAt),archivedAt:cached.archivedAt?new Date(cached.archivedAt):null}
+    const [record]=await db.select().from(tables.memorySnapshots).where(and(eq(tables.memorySnapshots.id,head.id),eq(tables.memorySnapshots.status,'ACTIVE'))).limit(1)
+    if(!record)return undefined
+    const dto=toMemorySnapshotDto(record)
+    await writeContentCache('memory',[{identity,value:dto}],memoryCacheTtl())
+    return dto
+  }
+
   const snapshots = await db.select()
     .from(tables.memorySnapshots)
     .where(and(
@@ -191,6 +207,29 @@ export async function readTailMessages(
   validateTailWindow(input)
   await requireOwnedChat(db, input.actorUserId, input.chatId)
 
+  if(cacheFlag('MEMORY_CACHE_ENABLED')){
+    // Read current IDs/order, not cached ownership or a cached history list.
+    // Immutable records survive new turns; only new/missing bodies hit SQL.
+    const heads=await db.select({id:tables.messages.id,sequence:tables.messages.sequence,role:tables.messages.role})
+      .from(tables.messages).where(and(eq(tables.messages.chatId,input.chatId),eq(tables.messages.historyRevision,input.historyRevision),gt(tables.messages.sequence,input.afterSequence)))
+      .orderBy(asc(tables.messages.sequence)).limit(input.limit)
+    const identities=heads.map(head=>memoryCacheIdentity(input,{messageId:head.id,sequence:head.sequence}))
+    const cached=await readContentCache<TailMessageDto>('memory',identities)
+    const valid=(value:TailMessageDto|undefined,index:number)=>value && value.id===heads[index]!.id && value.sequence===heads[index]!.sequence && value.role===heads[index]!.role && value.historyRevision===input.historyRevision
+    const missing=heads.filter((_,index)=>!valid(cached[index],index)).map(head=>head.id)
+    const loaded=missing.length?await db.select().from(tables.messages).where(and(eq(tables.messages.chatId,input.chatId),eq(tables.messages.historyRevision,input.historyRevision),inArray(tables.messages.id,missing))):[]
+    const byId=new Map(loaded.map(record=>[record.id,toTailMessageDto(record)]))
+    const writes:{identity:unknown,value:TailMessageDto}[]=[]
+    const result=heads.flatMap((head,index)=>{
+      if(valid(cached[index],index))return [{...cached[index]!,createdAt:new Date(cached[index]!.createdAt)}]
+      const value=byId.get(head.id)
+      if(!value)return []
+      writes.push({identity:identities[index],value});return [value]
+    })
+    await writeContentCache('memory',writes,memoryCacheTtl())
+    return result
+  }
+
   const messages = await db.select()
     .from(tables.messages)
     .where(and(
@@ -203,6 +242,11 @@ export async function readTailMessages(
 
   return messages.map(toTailMessageDto)
 }
+
+function memoryCacheIdentity(input:ReadMemoryInput,record:unknown){
+  return {store:process.env.DATABASE_URL || process.env.TURSO_DATABASE_URL || process.cwd(),actor:input.actorUserId,chat:input.chatId,revision:input.historyRevision,record}
+}
+function memoryCacheTtl(){return Number(process.env.MEMORY_CACHE_TTL_SECONDS || 300)}
 
 /** Read all current-revision messages for an internal compaction plan. */
 export async function readRevisionMessages(

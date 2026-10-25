@@ -10,6 +10,9 @@ from data_persistence.vector import matches_filters, normalize_filters
 from .base_tool import BaseTool
 from .evidence_metadata import chunk_metadata, source_metadata
 from retrieval.reranker import candidate_count, enabled as rerank_enabled, rerank
+from data_persistence.content_cache import (current_actor,enabled as cache_enabled,
+    get_or_load,file_stamp,load_projection,skip_write,projection_scope)
+from data_persistence.static_resources import resource,RETRIEVAL_RULES,RETRIEVAL_CONSTANTS
 
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())
@@ -275,7 +278,7 @@ class SearchTool(BaseTool):
                     "type": "string",
                     "description": "Retrieval mode: 'vector', 'bm25', or 'hybrid'.",
                     "default": "hybrid",
-                    "enum": ["vector", "bm25", "hybrid"],
+                        "enum": self._mode_labels(),
                 },
                 "filters": {
                     "type": "object",
@@ -321,6 +324,12 @@ class SearchTool(BaseTool):
             )
         return "\n\n".join(blocks)
 
+    def _mode_labels(self):
+        labels=resource('retrieval.labels',['vector','bm25','hybrid'],'labels')
+        if set(labels)!=self.VALID_MODES:raise ValueError('unsupported_retrieval_labels')
+        return labels
+
+    @projection_scope()
     def search(
         self,
         query: str,
@@ -375,6 +384,7 @@ class SearchTool(BaseTool):
         self._log(trace, mode, top_k, len(results), latency_ms, top_scores)
         return results
 
+    @projection_scope()
     def search_direct(self, query: str, top_k: int = 5, mode: str = "hybrid",
                       filters: Optional[Dict] = None, min_score: float = 0.0,
                       trace_id: Optional[str] = None) -> List[Dict]:
@@ -441,10 +451,10 @@ class SearchTool(BaseTool):
         query_words = set(re.findall(r"[a-z]{3,}", query.casefold()))
         title_text = str(document.get("title") or "").casefold()
         title_words = set(re.findall(r"[a-z]{3,}", title_text))
-        stopwords = {
-            "how", "does", "the", "current", "what", "which", "from", "this", "that", "meeting",
-            "list", "all", "four", "and", "for", "with", "into", "their", "there", "where",
-        }
+        rules=resource('retrieval.rules',RETRIEVAL_RULES,'dictionary')
+        words=rules.get('scope_stop_words')
+        if not isinstance(words,list) or not all(isinstance(word,str) for word in words):raise ValueError('invalid_retrieval_rules')
+        stopwords = set(words)
         meaningful_words = query_words - title_words - stopwords
         ordered_words = re.findall(r"[a-z]{3,}", query.casefold())
         query_bigrams = {
@@ -525,6 +535,32 @@ class SearchTool(BaseTool):
         return {**filters, "doc_ids": matching} if matching else filters
 
     def _search_internal(self, query: str, top_k: int, mode: str, filters: Dict) -> List[Dict]:
+        identity=self._cache_identity(query,top_k,mode,filters) if cache_enabled('rag') else None
+        if identity is None:return self._search_uncached(query,top_k,mode,filters)
+        # Cache raw candidates, never permission decisions or released answers.
+        # Normalization, current-source matching, reranking and AccessGuard
+        # capture still execute after every cache hit.
+        return get_or_load('rag',identity,lambda:self._search_uncached(query,top_k,mode,filters),
+            cache_when=lambda rows:isinstance(rows,list) and bool(rows))
+
+    def _cache_identity(self,query,top_k,mode,filters):
+        actor=current_actor()
+        ids=filters.get('doc_ids',filters.get('doc_id'))
+        if isinstance(ids,str):ids=[ids]
+        if not actor or not isinstance(ids,list) or not ids or len(ids)>5000:return None
+        if self.backend is not None and not getattr(self.backend,'cache_identity',None):return None
+        stamps=[]
+        for doc_id in sorted(set(ids)):
+            if not isinstance(doc_id,str) or any(char in doc_id for char in ('/', '\\', ':')) or doc_id in {'.','..'}:return None
+            stamps.append([doc_id,file_stamp(self.documents_dir/f'{doc_id}.json')])
+        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','OPENAI_BASE_URL','RERANK_ENABLED','RERANK_CANDIDATE_K','RAG_CACHE_INDEX_VERSION')}
+        return {'actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':self.rrf_k,
+                'catalog':str(self.documents_dir.resolve()),'documents':stamps,'config':config,
+                'bm25':[str(self.bm25_path.resolve()),file_stamp(self.bm25_path)],
+                'ranking_constants':resource('retrieval.constants',RETRIEVAL_CONSTANTS,'constants') if mode=='hybrid' else None,
+                'backend':getattr(self.backend,'cache_identity','milvus-bm25')}
+
+    def _search_uncached(self, query: str, top_k: int, mode: str, filters: Dict) -> List[Dict]:
         # 空白名单短路：doc_ids 显式为空列表表示用户无可访问文件，直接返回空结果。
         if self._has_empty_doc_id_allowlist(filters):
             return []
@@ -542,6 +578,7 @@ class SearchTool(BaseTool):
         try:
             vector_rows = self._vector_search(query, candidate_limit, filters)
         except Exception as e:
+            skip_write()  # Do not keep a degraded fallback after recovery.
             self.logger.warning(f"Vector search failed, falling back to BM25: {e}")
 
         bm25_rows = self._bm25_search(query, candidate_limit, filters)
@@ -551,7 +588,9 @@ class SearchTool(BaseTool):
             return vector_rows[:top_k]
         # The active English embedding is weak on CJK queries. Preserve both
         # channels while giving explicit lexical matches more rank weight.
-        lexical_weight = 2.0 if re.search(r"[\u3400-\u9fff]", query) else 1.0
+        constants=resource('retrieval.constants',RETRIEVAL_CONSTANTS,'constants')
+        lexical_weight = float(constants['cjk_bm25_weight'] if re.search(r"[\u3400-\u9fff]", query) else constants['default_bm25_weight'])
+        if not math.isfinite(lexical_weight) or not .1<=lexical_weight<=10:raise ValueError('invalid_retrieval_constants')
         return _hybrid_search(vector_rows, bm25_rows, top_k, self.rrf_k, lexical_weight)
 
     @staticmethod
@@ -768,8 +807,7 @@ class SearchTool(BaseTool):
             return {}
 
         try:
-            with path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
+            data = load_projection(path)
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}

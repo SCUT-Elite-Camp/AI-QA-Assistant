@@ -14,6 +14,7 @@ export const useUserSession = createSharedComposable(() => {
       headers: { [headerName]: csrf() }
     })
     session.value = null
+    for(let index=sessionStorage.length-1;index>=0;index--){const key=sessionStorage.key(index);if(key?.startsWith('aiqa-runtime:'))sessionStorage.removeItem(key)}
   }
 
   let pendingSession: Promise<UserSession | null> | null = null

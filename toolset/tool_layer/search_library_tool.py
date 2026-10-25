@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from .base_tool import BaseTool
+from data_persistence.content_cache import get_or_load
 
 
 class SearchLibraryTool(BaseTool):
@@ -105,7 +106,10 @@ class SearchLibraryTool(BaseTool):
         ).lower() in {"1", "true", "yes"}:
             try:
                 from pipeline.indexing.embedder import embed_texts
-                payload["query_vector"] = embed_texts([query])[0]
+                payload["query_vector"] = get_or_load('rag',{
+                    'operation':'personal_query_embedding','owner':owner_id,'knowledge_base':knowledge_base_id,'query':query,
+                    'model':{key:os.getenv(key,'') for key in ('EMBEDDING_PROVIDER','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','OPENAI_BASE_URL')},
+                },lambda:embed_texts([query])[0])
             except (ImportError, RuntimeError, OSError, ValueError):
                 if mode == "vector":
                     return {"error": "library_vector_unavailable", "items": []}
@@ -163,6 +167,7 @@ def search_library_evidence(body, store=None, vector_store=None):
         document_ids=body.doc_ids,
         active_only=True,
     )
+    if not versions:return {'items':[]}
     attachment_ids = [str(item["id"]) for item in versions]
     vector_refs = [str(item.get("vector_ref") or item["id"]) for item in versions]
     vector_to_attachment = {
@@ -171,6 +176,46 @@ def search_library_evidence(body, store=None, vector_store=None):
     }
     from retrieval.reranker import candidate_count, enabled, rerank
     candidate_k = candidate_count(body.top_k) if enabled() else max(body.top_k * 4, 20)
+    identity={'operation':'personal_recall','store':str(getattr(store,'database','private-store')),
+        'owner':body.owner_id,'knowledge_base':body.knowledge_base_id,'query':body.query,'top_k':body.top_k,
+        'mode':body.mode,'doc_ids':body.doc_ids,'candidate_k':candidate_k,'query_vector':body.query_vector,
+        'versions':[[item.get(key) for key in ('id','document_id','version_id','sha256','evidence_version','vector_ref')] for item in versions],
+        'collection':getattr(vector_store,'collection_name',os.getenv('ATTACHMENT_MILVUS_COLLECTION','')),
+        'index_generation':os.getenv('RAG_CACHE_INDEX_VERSION','')}
+    candidates=get_or_load('rag',identity,
+        lambda:_recall_library(body,store,vector_store,candidate_k,attachment_ids,vector_refs,vector_to_attachment),
+        cache_when=lambda value:not value['degraded'] and bool(value['lexical'] or value['vector']))
+    direct_lexical,direct_vector,vector_degraded=candidates['lexical'],candidates['vector'],candidates['degraded']
+    # Rehydrate only from the currently authorized active versions. A cached
+    # candidate ID/score never authorizes or supplies the released original.
+    evidence = {item["evidence_id"]: item for item in store.list_evidence(attachment_ids)}
+    direct = fuse_library_candidates(
+        evidence, direct_lexical, direct_vector, mode=body.mode, top_k=candidate_k,
+    )
+    metadata = {str(item['id']): item for item in versions}
+    for item in direct:
+        version = metadata.get(str(item.get('attachment_id')), {})
+        item.update({key: version.get(key) for key in ('knowledge_base_id', 'document_id', 'version_id')})
+        item['source_scope'] = 'personal'
+        item['filename'] = version.get('filename', item.get('filename'))
+    result = {"items": rerank(body.query, direct, body.top_k, text_key="content")}
+    if vector_degraded:
+        result["degraded"] = ["vector"]
+        if body.mode == "vector":result["error"] = "library_vector_unavailable"
+    from retrieval.context import attach_context
+    def lookup_neighbor(parent, neighbor_id):
+        neighbor = evidence.get(neighbor_id)
+        if not neighbor or neighbor.get('attachment_id') != parent.get('attachment_id'):return None
+        return {**neighbor, **{key: parent.get(key) for key in ('knowledge_base_id', 'document_id', 'version_id', 'source_scope', 'filename')}}
+    result['items'] = attach_context(result['items'], lookup_neighbor)
+    LOGGER.info("LIBRARY_SEARCH owner_hash=%s knowledge_base_id=%s mode=%s candidates=%s results=%s",
+        hashlib.sha256(body.owner_id.encode()).hexdigest()[:12],body.knowledge_base_id,body.mode,
+        len(set(item.get("evidence_id") for item in (*direct_lexical, *direct_vector))),len(result["items"]))
+    return result
+
+
+def _recall_library(body,store,vector_store,candidate_k,attachment_ids,vector_refs,vector_to_attachment):
+    from data_persistence.vector import get_file_vector_store
     direct_lexical = (
         store.search_evidence(attachment_ids, body.query, candidate_k)
         if body.mode in {"bm25", "hybrid"} else []
@@ -199,40 +244,7 @@ def search_library_evidence(body, store=None, vector_store=None):
                 "LIBRARY_SEARCH vector degraded knowledge_base_id=%s error=%s",
                 body.knowledge_base_id, exc.__class__.__name__,
             )
-    evidence = {item["evidence_id"]: item for item in store.list_evidence(attachment_ids)}
-    direct = fuse_library_candidates(
-        evidence, direct_lexical, direct_vector, mode=body.mode, top_k=candidate_k,
-    )
-    metadata = {str(item['id']): item for item in versions}
-    for item in direct:
-        version = metadata.get(str(item.get('attachment_id')), {})
-        item.update({key: version.get(key) for key in ('knowledge_base_id', 'document_id', 'version_id')})
-        item['source_scope'] = 'personal'
-        item['filename'] = version.get('filename', item.get('filename'))
-    result = {
-        "items": rerank(body.query, direct, body.top_k, text_key="content"),
-    }
-    if vector_degraded:
-        result["degraded"] = ["vector"]
-        if body.mode == "vector":
-            result["error"] = "library_vector_unavailable"
-    from retrieval.context import attach_context
-    def lookup_neighbor(parent, neighbor_id):
-        neighbor = evidence.get(neighbor_id)
-        if not neighbor or neighbor.get('attachment_id') != parent.get('attachment_id'):
-            return None
-        return {**neighbor, **{key: parent.get(key) for key in (
-            'knowledge_base_id', 'document_id', 'version_id', 'source_scope', 'filename')}}
-    result['items'] = attach_context(result['items'], lookup_neighbor)
-    LOGGER.info(
-        "LIBRARY_SEARCH owner_hash=%s knowledge_base_id=%s mode=%s candidates=%s results=%s",
-        hashlib.sha256(body.owner_id.encode()).hexdigest()[:12],
-        body.knowledge_base_id,
-        body.mode,
-        len(set(item.get("evidence_id") for item in (*direct_lexical, *direct_vector))),
-        len(result["items"]),
-    )
-    return result
+    return {'lexical':direct_lexical,'vector':direct_vector,'degraded':vector_degraded}
 
 
 def fuse_library_candidates(

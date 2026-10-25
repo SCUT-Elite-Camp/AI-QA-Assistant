@@ -137,7 +137,7 @@ export async function createDocumentWithInitialVersion(
   await db.transaction(async (tx) => {
     await insertInitialLibraryDocument(tx, document)
     await insertInitialLibraryVersion(tx, version)
-    await updateInitialLibraryPointers(tx, document.id, version.id)
+    await updateInitialLibraryPointers(tx, version.documentId, version.id!)
   }, { behavior: 'immediate' })
   return 1
 }

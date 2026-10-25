@@ -1,14 +1,15 @@
 const ENABLED_VALUES = new Set(['1', 'true', 'yes', 'on'])
+import { cacheConfiguration } from './contentCache'
 
 export interface MemoryFeatureFlags {
   persistentMemoryEnabled: boolean
 }
 
 export class MemoryFeatureConfigurationError extends Error {
-  readonly code = 'memory_cache_not_supported'
+  readonly code = 'memory_cache_configuration_invalid'
 
   constructor () {
-    super('memory_cache_not_supported')
+    super('memory_cache_configuration_invalid')
     this.name = 'MemoryFeatureConfigurationError'
   }
 }
@@ -21,14 +22,13 @@ function isEnabled (
 
 /**
  * Parse Memory flags only on the server and fail closed for unknown values.
- * Cache support is deliberately absent in this rollout, so an explicit cache
- * enablement must prevent the BFF from becoming ready.
+ * A cache is optional, but explicit enablement requires server-only settings.
  */
 export function getMemoryFeatureFlags (
   environment: Record<string, string | undefined> = process.env
 ): MemoryFeatureFlags {
   if (isEnabled(environment.MEMORY_CACHE_ENABLED)) {
-    throw new MemoryFeatureConfigurationError()
+    try { cacheConfiguration(environment) } catch { throw new MemoryFeatureConfigurationError() }
   }
 
   return {

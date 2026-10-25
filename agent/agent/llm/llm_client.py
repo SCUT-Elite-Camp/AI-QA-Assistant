@@ -10,6 +10,7 @@ from agent.config.settings import settings
 from agent.errors.exceptions import LLMError, LLMToolCallValidationError
 from agent.llm.base import BaseLLM
 from agent.llm.provider_options import apply_provider_options, is_groq, is_openrouter
+from data_persistence.admission import admitted_post
 
 
 class LLMClient(BaseLLM):
@@ -108,7 +109,7 @@ class LLMClient(BaseLLM):
             payload["model"] = current_model
             for attempt in range(self.attempts_per_model):
                 try:
-                    resp = self._session.post(
+                    resp = admitted_post(self._session.post,
                         endpoint,
                         json=payload,
                         headers=headers,
@@ -226,7 +227,7 @@ class LLMClient(BaseLLM):
         answer_emitted = False
         resp = None
         try:
-            resp = self._session.post(
+            resp = admitted_post(self._session.post,
                 endpoint,
                 json=payload,
                 headers=headers,
@@ -272,6 +273,13 @@ class LLMClient(BaseLLM):
     @staticmethod
     def _request_json(request: Request) -> dict:
         """Retry one transient transport failure, never deterministic HTTP errors."""
+        from data_persistence.runtime import enabled
+        if enabled():
+            response = admitted_post(requests.post, request.full_url,
+                json=json.loads(request.data.decode('utf-8')),
+                headers=dict(request.header_items()), timeout=settings.LLM_TIMEOUT)
+            response.raise_for_status()
+            return response.json()
         for attempt in range(2):
             try:
                 with urlopen(request, timeout=settings.LLM_TIMEOUT) as response:

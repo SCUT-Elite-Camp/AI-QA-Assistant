@@ -21,10 +21,12 @@ Current common-integration baseline (2026-10-09): PR #63 (`cdbe02b`) plus access
 
 The root `app.py` is a local development entry point that loads `agent/app.py` and adds the sibling code directories to Python's import path. Run it from the repository root so environment loading and path resolution use the expected project root.
 
-Deep Research uses a human-approved plan over the authorized enterprise file catalogue,
-parallel explorers, coordinator synthesis, independent review and bounded repair.
+Deep Research uses a human-approved direction plan over the authorized enterprise file catalogue,
+discovery-driven parallel research/writing stages, an independent synthesis subagent,
+explicit atomic claims, semantic review and bounded repair. The main Agent coordinates
+and assembles chapters; it does not rewrite evidence into a new factual report.
 Only an exact reviewed revision approved by the coordinator is released. See the
-[Research team architecture](agent/docs/research_team_architecture.md) for roles,
+[Discovery architecture](agent/docs/research_discovery_architecture.md) for roles,
 budgets, recovery and validation limits.
 
 Local Research development can grant the complete file catalogue with
@@ -60,6 +62,19 @@ docker compose up -d etcd minio milvus-standalone redis
 - If document retrieval returns no accessible results, check `WEB_SQLITE_PATH`, file ACLs, enabled user state, explicit native account/site binding, and Confluence read permissions. Local ACL or application admin status alone is insufficient. The local database default is `frontend/.data/sqlite.db`.
 
 ## Environment contract
+
+2026-10-23: optional Redis caches cover BFF multi-turn Memory records, enterprise
+recall candidates, hot knowledge projections and versioned application resources.
+They never cache authorization decisions. See the
+[cache migration/configuration guide](docs/scaling/redis-content-cache.md).
+
+2026-10-22: optional multi-instance mode uses PostgreSQL, Redis sessions,
+distributed admission and independent Chat/Research workers with resumable SSE.
+Enable `MULTI_INSTANCE_ENABLED=true` after explicit migrations and shared storage
+configuration. See the [deployment runbook](docs/scaling/redis-multi-instance-runbook.md)
+and [verification record](docs/scaling/redis-multi-instance-implementation-20261022.md).
+Dual-BFF protocol tests pass; 10,000-connection capacity is not accepted.
+The SQLite/Cookie settings below describe local mode.
 
 Keep secrets in local, untracked environment files. Use `agent/.env.example` and `frontend/.env.example` as the templates for their respective services.
 

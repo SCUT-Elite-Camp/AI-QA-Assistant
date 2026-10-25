@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 from pathlib import Path
 import sqlite3
+import os
 from threading import RLock
 from typing import Iterable
 from uuid import uuid4
+from data_persistence.sql_database import connect_database, postgres_url
 
-from .team_contracts import AgentResult, AgentStep, ReportDraft, ReportReview, CoordinatorApproval
+from .team_contracts import AgentResult, AgentStep, ReportDraft, ReportReview, CoordinatorApproval, ChapterPackage, ExplorationDecision
 
 from agent.schemas.research import (
     ResearchApproval,
@@ -59,14 +61,14 @@ class SQLiteResearchRepository:
 
     def __init__(self, database_path: str | Path = ":memory:") -> None:
         self.database_path = str(database_path)
-        if self.database_path != ":memory:":
+        if self.database_path != ":memory:" and not postgres_url(self.database_path):
             Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
-        self._connection = sqlite3.connect(
-            self.database_path,
-            check_same_thread=False,
-        )
+        self._connection = connect_database(self.database_path, namespace="research")
         self._connection.row_factory = sqlite3.Row
+        if postgres_url(self.database_path) and os.getenv('AI_QA_SCHEMA_MIGRATION')!='true':
+            self._connection.execute('SELECT request_id,reasoning_tokens FROM research_model_usage LIMIT 0')
+            return
         self._connection.execute("PRAGMA foreign_keys = ON")
         if self.database_path != ":memory:":
             self._connection.execute("PRAGMA journal_mode = WAL")
@@ -76,6 +78,30 @@ class SQLiteResearchRepository:
                 request_id TEXT PRIMARY KEY, research_id TEXT NOT NULL,
                 reserved_tokens INTEGER NOT NULL, charged_tokens INTEGER NOT NULL,
                 FOREIGN KEY(research_id) REFERENCES research_jobs(research_id))""")
+            columns = {r[1] for r in self._connection.execute("PRAGMA table_info(research_model_usage)")}
+            for name, declaration in {"input_tokens": "INTEGER NOT NULL DEFAULT 0",
+                                      "input_usage_known": "INTEGER NOT NULL DEFAULT 0",
+                                      "usage_known": "INTEGER NOT NULL DEFAULT 0",
+                                      "phase": "TEXT NOT NULL DEFAULT 'execution'",
+                                      "agent_id": "TEXT", "task_id": "TEXT", "role": "TEXT",
+                                      "reasoning_tokens": "INTEGER",
+                                      "created_at": "TEXT"}.items():
+                if name not in columns:
+                    self._connection.execute(f"ALTER TABLE research_model_usage ADD COLUMN {name} {declaration}")
+            # Existing uncertain reservations remain charged. Historical input
+            # was not recorded and is not invented during migration.
+            self._connection.execute("UPDATE research_model_usage SET created_at=? WHERE created_at IS NULL", (_now().isoformat(),))
+            self._connection.execute('''CREATE TABLE IF NOT EXISTS research_agent_meter (
+                research_id TEXT,agent_id TEXT,role TEXT,task_id TEXT,allowance INTEGER,started_at TEXT,
+                PRIMARY KEY(research_id,agent_id))''')
+            self._connection.execute('''CREATE TABLE IF NOT EXISTS research_tool_usage (
+                step_id TEXT PRIMARY KEY,research_id TEXT,agent_id TEXT,task_id TEXT,tool TEXT,
+                started_at TEXT,duration_ms REAL,status TEXT,error_code TEXT,
+                charged_cost REAL,currency TEXT)''')
+        if postgres_url(self.database_path):
+            from data_persistence.runtime import enabled
+            if enabled():
+                self._connection.raw.execute(Path(__file__).with_name('runtime_triggers.sql').read_text('utf-8'), prepare=False)
 
     def _create_tables(self) -> None:
         with self._lock, self._connection:
@@ -809,6 +835,8 @@ class SQLiteResearchRepository:
         "report_draft": ReportDraft,
         "report_review": ReportReview,
         "coordinator_approval": CoordinatorApproval,
+        "chapter_package": ChapterPackage,
+        "exploration_decision": ExplorationDecision,
     }
 
     def _save_entity(self, kind: str, entity_id: str, research_id: str, payload_json: str, task_id: str | None = None):
@@ -880,40 +908,157 @@ class SQLiteResearchRepository:
             return saved
 
     def save_team_entity(self, kind: str, entity_id: str, item):
-        if kind not in {"agent_result", "agent_step", "report_draft", "report_review", "coordinator_approval"}:
+        if kind not in {"agent_result", "agent_step", "report_draft", "report_review", "coordinator_approval", "chapter_package", "exploration_decision"}:
             raise ValueError("invalid_team_entity")
         return self._save_entity(kind, entity_id, item.research_id, item.model_dump_json(), getattr(item, "task_id", None))
 
     def list_team_entities(self, kind: str, research_id: str):
         return self._list_entities(kind, research_id)
 
-    def reserve_model_tokens(self, research_id: str, tokens: int, limit: int) -> str:
+    def reserve_model_tokens(self, research_id: str, tokens: int, limit: int, *, input_tokens: int = 0,
+                            phase: str = "execution") -> str:
         from .model_budget import ResearchTokenBudgetExceeded
-        with self._lock, self._connection:
-            spent = self._connection.execute("SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=?", (research_id,)).fetchone()[0]
-            if spent + tokens > limit:
-                raise ResearchTokenBudgetExceeded("research_completion_budget_exceeded")
-            request_id = uuid4().hex
-            self._connection.execute("INSERT INTO research_model_usage VALUES (?,?,?,?)", (request_id, research_id, tokens, tokens))
-            return request_id
+        from agent.config.settings import settings
+        if tokens < 1 or input_tokens < 0 or phase not in {"planning", "execution"}:
+            raise ValueError("invalid_model_reservation")
+        with self._lock:
+            # A deferred SELECT transaction is insufficient with two repository
+            # connections. Acquire the SQLite writer before reading balances.
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                spent = self._connection.execute("SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=? AND phase=?", (research_id, phase)).fetchone()[0]
+                if spent + tokens > limit:
+                    raise ResearchTokenBudgetExceeded("research_completion_budget_exceeded")
+                window = self.model_window_usage()
+                if (window["completion_tokens_committed"] + tokens > settings.RESEARCH_WINDOW_COMPLETION_TOKENS
+                        or window["input_tokens_committed"] + input_tokens > settings.RESEARCH_WINDOW_INPUT_TOKENS
+                        or window["model_calls"] >= settings.RESEARCH_WINDOW_MODEL_CALLS):
+                    raise ResearchTokenBudgetExceeded("research_cost_window_exceeded")
+                request_id = uuid4().hex
+                from .metering import current_meter
+                actor = current_meter()
+                if actor:
+                    remaining = self.agent_stage_remaining(research_id, actor['agent_id'])
+                    if remaining is not None and tokens > remaining:
+                        raise ResearchTokenBudgetExceeded('research_stage_token_budget_exceeded')
+                self._connection.execute("""INSERT INTO research_model_usage
+                    (request_id,research_id,reserved_tokens,charged_tokens,input_tokens,phase,created_at,agent_id,task_id,role)
+                    VALUES (?,?,?,?,?,?,?,?,?,?)""", (request_id, research_id, tokens, tokens, input_tokens, phase,
+                    _now().isoformat(), actor.get('agent_id'), actor.get('task_id'), actor.get('role')))
+                self._connection.commit()
+                return request_id
+            except Exception:
+                self._connection.rollback()
+                raise
 
-    def settle_model_tokens(self, request_id: str, tokens: int) -> None:
+    def settle_model_tokens(self, request_id: str, tokens: int, input_tokens: int | None = None) -> None:
         if tokens < 0:
             raise ValueError("invalid_model_usage")
+        if input_tokens is not None and (type(input_tokens) is not int or input_tokens < 0):
+            raise ValueError("invalid_model_input_usage")
         with self._lock, self._connection:
-            self._connection.execute("UPDATE research_model_usage SET charged_tokens=? WHERE request_id=?", (tokens, request_id))
+            self._connection.execute("""UPDATE research_model_usage SET charged_tokens=?,
+                input_tokens=COALESCE(?,input_tokens),input_usage_known=?,usage_known=1
+                WHERE request_id=? AND usage_known=0""",
+                (tokens, input_tokens, int(input_tokens is not None), request_id))
 
-    def model_tokens_used(self, research_id: str) -> int:
+    def model_tokens_used(self, research_id: str, phase: str = "execution") -> int:
         with self._lock:
-            return int(self._connection.execute("SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=?", (research_id,)).fetchone()[0])
+            return int(self._connection.execute("SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=? AND phase=?", (research_id, phase)).fetchone()[0])
+
+    def model_window_usage(self) -> dict:
+        from agent.config.settings import settings
+        since = (_now() - timedelta(seconds=settings.RESEARCH_COST_WINDOW_SECONDS)).isoformat()
+        with self._lock:
+            row = self._connection.execute("""SELECT COUNT(*) AS calls,
+                COALESCE(SUM(charged_tokens),0) AS completion,COALESCE(SUM(input_tokens),0) AS input,
+                COALESCE(SUM(CASE WHEN usage_known=0 THEN charged_tokens ELSE 0 END),0) AS unknown
+                FROM research_model_usage WHERE created_at>=? OR usage_known=0 OR input_usage_known=0""", (since,)).fetchone()
+        return {"model_calls": row["calls"], "completion_tokens_committed": row["completion"],
+                "input_tokens_committed": row["input"], "unknown_completion_reservations": row["unknown"],
+                "window_seconds": settings.RESEARCH_COST_WINDOW_SECONDS}
+
+    def model_usage_summary(self, research_id: str) -> dict:
+        with self._lock:
+            rows = self._connection.execute("""SELECT phase,COUNT(*) AS calls,
+                COALESCE(SUM(CASE WHEN usage_known=1 THEN charged_tokens ELSE 0 END),0) AS reported,
+                COALESCE(SUM(CASE WHEN usage_known=0 THEN charged_tokens ELSE 0 END),0) AS reserved,
+                COALESCE(SUM(CASE WHEN input_usage_known=1 THEN input_tokens ELSE 0 END),0) AS input_reported,
+                COALESCE(SUM(CASE WHEN input_usage_known=0 THEN input_tokens ELSE 0 END),0) AS input_reserved
+                FROM research_model_usage WHERE research_id=? GROUP BY phase""", (research_id,)).fetchall()
+        return {r["phase"]: {"model_calls": r["calls"], "reported_completion_tokens": r["reported"],
+                "unknown_completion_reservations": r["reserved"], "reported_input_tokens": r["input_reported"],
+                "estimated_input_reservations": r["input_reserved"]} for r in rows}
 
     def reserve_team_action(self, step: AgentStep, total_limit: int, agent_limit: int) -> None:
         with self._lock:
-            steps = self.list_team_entities("agent_step", step.research_id)
-            actions = [s for s in steps if s.action in {"search", "read"}]
-            if len(actions) >= total_limit or sum(s.agent_id == step.agent_id for s in actions) >= agent_limit:
-                raise RuntimeError("research_tool_budget_exceeded")
-            self.save_team_entity("agent_step", step.step_id, step)
+            self._connection.execute('BEGIN IMMEDIATE')
+            try:
+                steps = self.list_team_entities("agent_step", step.research_id)
+                actions = [s for s in steps if s.action in {"search", "read"}]
+                if len(actions) >= total_limit or sum(s.agent_id == step.agent_id for s in actions) >= agent_limit:
+                    raise RuntimeError("research_tool_budget_exceeded")
+                self.save_team_entity("agent_step", step.step_id, step)
+            except Exception:
+                self._connection.rollback()
+                raise
+
+    def start_agent_meter(self, research_id, agent_id, role, task_id=None, allowance=None):
+        with self._lock, self._connection:
+            self._connection.execute('INSERT OR IGNORE INTO research_agent_meter VALUES (?,?,?,?,?,?)',
+                (research_id, agent_id, role, task_id, allowance, _now().isoformat()))
+
+    def agent_stage_remaining(self, research_id, agent_id):
+        with self._lock:
+            allowance = self._connection.execute('SELECT allowance FROM research_agent_meter WHERE research_id=? AND agent_id=?',
+                                                (research_id, agent_id)).fetchone()
+            if allowance is None or allowance[0] is None:
+                return None
+            used = self._connection.execute('SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=? AND agent_id=?',
+                                            (research_id, agent_id)).fetchone()[0]
+            return max(0, allowance[0] - used)
+
+    def record_reasoning_usage(self, request_id, reasoning_tokens):
+        if type(reasoning_tokens) is int and reasoning_tokens >= 0:
+            with self._lock, self._connection:
+                self._connection.execute('UPDATE research_model_usage SET reasoning_tokens=? WHERE request_id=? AND usage_known=1',
+                    (reasoning_tokens, request_id))
+
+    def start_tool_meter(self, step):
+        self.start_agent_meter(step.research_id, step.agent_id, step.role, step.task_id)
+        with self._lock, self._connection:
+            self._connection.execute('INSERT OR IGNORE INTO research_tool_usage VALUES (?,?,?,?,?,?,NULL,?,NULL,NULL,NULL)',
+                (step.step_id, step.research_id, step.agent_id, step.task_id, step.action, _now().isoformat(), 'unknown'))
+
+    def finish_tool_meter(self, step_id, duration_ms, error_code=None):
+        with self._lock, self._connection:
+            self._connection.execute('UPDATE research_tool_usage SET duration_ms=?,status=?,error_code=? WHERE step_id=?',
+                (duration_ms, 'failed' if error_code else 'succeeded', error_code, step_id))
+
+    def agent_meter_summary(self, research_id):
+        with self._lock:
+            agents = self._connection.execute('SELECT * FROM research_agent_meter WHERE research_id=?', (research_id,)).fetchall()
+            output = []
+            for agent in agents:
+                usage = self._connection.execute('''SELECT COUNT(*) calls,COALESCE(SUM(CASE WHEN usage_known=1 THEN charged_tokens ELSE 0 END),0) actual,
+                    COALESCE(SUM(CASE WHEN usage_known=0 THEN charged_tokens ELSE 0 END),0) reserved,
+                    COALESCE(SUM(input_tokens),0) input,COALESCE(SUM(reasoning_tokens),0) reasoning,
+                    COALESCE(SUM(CASE WHEN input_usage_known=1 THEN input_tokens ELSE 0 END),0) input_actual,
+                    COALESCE(SUM(CASE WHEN input_usage_known=0 THEN input_tokens ELSE 0 END),0) input_reserved,
+                    COUNT(reasoning_tokens) reasoning_known
+                    FROM research_model_usage WHERE research_id=? AND agent_id=?''', (research_id, agent['agent_id'])).fetchone()
+                tools = self._connection.execute('''SELECT COUNT(*) calls,COALESCE(SUM(duration_ms),0) elapsed,
+                    COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),0) failed,
+                    COALESCE(SUM(CASE WHEN status='unknown' THEN 1 ELSE 0 END),0) unknown
+                    FROM research_tool_usage WHERE research_id=? AND agent_id=?''', (research_id, agent['agent_id'])).fetchone()
+                output.append({**dict(agent), 'model_calls': usage['calls'], 'reported_completion_tokens': usage['actual'],
+                    'unknown_completion_reservations': usage['reserved'], 'input_tokens_committed': usage['input'],
+                    'reported_input_tokens': usage['input_actual'], 'estimated_input_reservations': usage['input_reserved'],
+                    'reasoning_known_calls': usage['reasoning_known'],
+                    'reasoning_tokens_included_in_completion': usage['reasoning'], 'tool_calls': tools['calls'],
+                    'tool_duration_ms': tools['elapsed'], 'tool_failures': tools['failed'], 'tool_unknown': tools['unknown'],
+                    'charged_tool_cost': None})
+            return output
 
     def list_evidence(self, research_id: str, task_id: str | None = None) -> list[VerifiedEvidence]:
         return self._list_entities("evidence", research_id, task_id)
@@ -947,7 +1092,7 @@ class SQLiteResearchRepository:
 
     def save_report(self, item: ResearchReport) -> ResearchReport:
         job = self.get_job(item.research_id)
-        if job.plan_version and self.get_plan(item.research_id, job.plan_version).execution_mode == "coordinator":
+        if job.plan_version and self.get_plan(item.research_id, job.plan_version).execution_mode in {"coordinator", "discovery"}:
             from .team_contracts import report_digest
             digest = report_digest(item)
             drafts = self.list_team_entities("report_draft", item.research_id)
@@ -955,7 +1100,7 @@ class SQLiteResearchRepository:
             approvals = self.list_team_entities("coordinator_approval", item.research_id)
             review = next((r for r in reviews if r.review_id == item.review_id), None)
             if (item.review_status != "passed" or not item.coordinator_approved or review is None
-                    or review.status != "passed" or review.report_hash != digest
+                    or review.status != "passed" or review.audit_version != 3 or review.report_hash != digest
                     or not any(d.draft_id == review.draft_id and d.report_hash == digest for d in drafts)
                     or not any(a.approved and not a.issues and a.review_id == review.review_id
                                and a.draft_id == review.draft_id and a.report_hash == digest for a in approvals)):

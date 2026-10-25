@@ -63,8 +63,9 @@ class ResearchTeamRuntime:
         job = self.repository.get_job(research_id)
         plan = self.repository.get_plan(research_id, job.plan_version)
         with completion_budget_scope(plan.budget.max_tokens, spent=self.repository.model_tokens_used(research_id),
-                reserve_hook=lambda tokens: self.repository.reserve_model_tokens(research_id, tokens, plan.budget.max_tokens),
-                settle_hook=self.repository.settle_model_tokens), model_access_scope(lambda: self._assert_runtime_budget(research_id)):
+                request_reserve_hook=lambda tokens, inputs: self.repository.reserve_model_tokens(
+                    research_id, tokens, plan.budget.max_tokens, input_tokens=inputs),
+                request_settle_hook=self.repository.settle_model_tokens), model_access_scope(lambda: self._assert_runtime_budget(research_id)):
             return self._invoke_graph(research_id, attempt=attempt)
 
     def _team_prepare(self, state):
@@ -166,7 +167,7 @@ class ResearchTeamRuntime:
         if job.plan_version is None:
             return
         plan = self.repository.get_plan(research_id, job.plan_version)
-        if plan.execution_mode != "coordinator":
+        if plan.execution_mode != "discovery":
             raise ResearchRecoveryError("research_legacy_restart_required")
         elapsed = (datetime.now(timezone.utc) - (getattr(job, "execution_started_at", None) or job.updated_at)).total_seconds()
         if elapsed > plan.budget.max_runtime_seconds:

@@ -1,5 +1,31 @@
 # API Contract
 
+2026-10-22 shared runtime: `MULTI_INSTANCE_ENABLED=true` uses PostgreSQL and
+independent Redis Streams workers. BFF Chat/selection POSTs return 202; clients
+subscribe through authenticated same-origin SSE. Existing Agent request/answer
+schemas and source checks remain in force. `X-Execution-ID`, `X-Execution-Fence`
+and `X-Execution-Token` are trusted server-to-server metadata, validated against
+the durable lease before model admission/writes; never browser-selected authority.
+Each actual model call reserves shared capacity, including Research child calls.
+See the [shared API and deployment contract](../../docs/scaling/redis-multi-instance-runbook.md).
+
+2026-10-21 Research: new plans use execution_mode=discovery; coordinator/legacy
+plans are historical and cannot resume. Initial tasks contain hypotheses and starting
+files, never generated mandatory acceptance criteria. The frozen catalogue remains
+the authorization boundary; runtime-coordinated branches may reassign inside it.
+Report adds atomic_claims (explicit propositions, Unicode-code-point anchors,
+conditions/basis and version/hash/quote-bound supports), offset_encoding and
+exploration_stop_reason. Audit v3 requires atomic semantic checks plus whole-text
+review, including unmarked facts and compound propositions. Snapshot/trace expose
+chapters, exploration_decisions and program-owned agent_meters. Actual resource
+usage is never accepted from a model package. The exact report and claim set must
+match the passed review and final approval. Saved reports retain legacy rendering.
+Plan revisions accept optional budget (a full ResearchBudget); omission retains
+the current budget. Budget changes require a new approval version. ReportSpec
+adds optional max_words, enforced by runtime in addition to semantic review.
+See [Discovery architecture](research_discovery_architecture.md) and
+[budgets](research_generation_budget.md).
+
 Independent visual-model inference is removed (2026-10-15): no local VLM loader,
 worker, `inspect_attachment` tool or private `/v1/attachments/{id}/inspect` route.
 `LOCAL_VISION_*` / `ATTACHMENT_VISION_*` settings and the dedicated vision
@@ -314,9 +340,12 @@ the example file intentionally leaves it empty.
 ## Unit 11 Memory flags and safe events
 
 `PERSISTENT_MEMORY_ENABLED=false` is the safe default. When enabled,
-`ContextArtifact` combines trusted Snapshot and Tail context. `MEMORY_CACHE_ENABLED=true` is rejected at Agent configuration time
-with the fixed `memory_cache_not_supported` error; this release has no Redis
-support.
+`ContextArtifact` combines trusted Snapshot and Tail context. As of 2026-10-23,
+`MEMORY_CACHE_ENABLED=true` supports optional BFF raw-record caching and requires
+server-only `REDIS_CACHE_URL` and `CACHE_SIGNING_KEY`. The Agent still does not
+restore history by session ID. Ownership/native permission/source checks remain
+live. Optional enterprise recall, hot projection and versioned resources use the
+[cache contract](../../docs/scaling/redis-content-cache.md).
 
 The Agent reads `MEMORY_TAIL_MESSAGES=8`,
 `MEMORY_COMPACTION_MIN_MESSAGES=12`, and

@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field, model_validator, field_validator
 
 # Load environment variables from .env file
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+from data_persistence.shared_layout import configure_shared_layout
+configure_shared_layout()
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -168,13 +170,17 @@ class Settings(BaseModel):
     LLM_TIMEOUT: int = _env_int("LLM_TIMEOUT", 60)
     LLM_THINKING_MODE: str = os.getenv("LLM_THINKING_MODE", "").strip().lower()
     LLM_REASONING_EFFORT: str = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
-    RESEARCH_MODEL_REASONING_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_MODEL_REASONING_TOKENS", 3072), ge=0, le=32768)
-    RESEARCH_REVIEW_REASONING_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_REVIEW_REASONING_TOKENS", _env_int("RESEARCH_MODEL_REASONING_TOKENS", 3072)), ge=0, le=32768)
+    RESEARCH_MODEL_REASONING_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_MODEL_REASONING_TOKENS", 4096), ge=0, le=32768)
+    RESEARCH_REVIEW_REASONING_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_REVIEW_REASONING_TOKENS", 8192), ge=0, le=32768)
     RESEARCH_MODEL_TIMEOUT_SECONDS: int = Field(default_factory=lambda: _env_int("RESEARCH_MODEL_TIMEOUT_SECONDS", 180), ge=10, le=300)
     RESEARCH_REPORT_THINKING: bool = _env_bool("RESEARCH_REPORT_THINKING", True)
     RESEARCH_CONTROL_THINKING: bool = _env_bool("RESEARCH_CONTROL_THINKING", True)
-    RESEARCH_MODEL_OUTPUT_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_MODEL_OUTPUT_TOKENS", 2048), ge=256, le=16384)
+    RESEARCH_MODEL_OUTPUT_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_MODEL_OUTPUT_TOKENS", 6144), ge=256, le=16384)
     RESEARCH_MODEL_TOTAL_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_MODEL_TOTAL_TOKENS", 64000), ge=1000, le=100000)
+    RESEARCH_WINDOW_COMPLETION_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_WINDOW_COMPLETION_TOKENS", 128000), ge=1000)
+    RESEARCH_WINDOW_INPUT_TOKENS: int = Field(default_factory=lambda: _env_int("RESEARCH_WINDOW_INPUT_TOKENS", 512000), ge=1000)
+    RESEARCH_WINDOW_MODEL_CALLS: int = Field(default_factory=lambda: _env_int("RESEARCH_WINDOW_MODEL_CALLS", 128), ge=1)
+    RESEARCH_COST_WINDOW_SECONDS: int = Field(default_factory=lambda: _env_int("RESEARCH_COST_WINDOW_SECONDS", 86400), ge=60)
     RESEARCH_MODEL_MAX_RETRY_WAIT_SECONDS: float = Field(default_factory=lambda: _env_float("RESEARCH_MODEL_MAX_RETRY_WAIT_SECONDS", 60), ge=0, le=60)
 
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
@@ -187,9 +193,10 @@ class Settings(BaseModel):
         return str(path if path.is_absolute() else _find_project_root() / path)
 
     @model_validator(mode="after")
-    def reject_unsupported_memory_cache(self) -> "Settings":
-        if self.MEMORY_CACHE_ENABLED:
-            raise ValueError("memory_cache_not_supported")
+    def validate_content_cache(self) -> "Settings":
+        from data_persistence.content_cache import configuration,validate_configuration
+        validate_configuration()
+        if self.MEMORY_CACHE_ENABLED:configuration()
         return self
     # Agent 服务共享密钥：Web 可信端调用 /api/* 业务接口时携带
     # `Authorization: Bearer <AGENT_API_KEY>`。未配置时 agent 业务接口

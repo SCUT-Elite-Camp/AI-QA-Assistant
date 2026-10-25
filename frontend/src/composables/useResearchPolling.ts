@@ -1,10 +1,12 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { ResearchEvent, ResearchJob, ResearchProgress, ResearchSnapshot, ResearchTeamSummary } from '../types/research'
 import { isResearchTerminal } from '../utils/research'
+import { consumeRuntimeEvents } from '../utils/runtimeStream'
 
 export function useResearchPolling(
   fetchSnapshot: (afterEventId: number) => Promise<ResearchSnapshot>,
   intervalMs = 5000,
+  eventsUrl?:()=>string|undefined,
 ) {
   const job = ref<ResearchJob | null>(null)
   const progress = ref<ResearchProgress | null>(null)
@@ -16,12 +18,14 @@ export function useResearchPolling(
   let stopped = false
   let generation = 0
   let eventCursor = 0
+  let subscription:AbortController|undefined
 
   function stop() {
     stopped = true
     generation += 1
     if (timer) clearTimeout(timer)
     timer = null
+    subscription?.abort()
   }
 
   async function refresh() {
@@ -48,16 +52,31 @@ export function useResearchPolling(
     } finally {
       if (activeGeneration === generation) loading.value = false
     }
-    if (!stopped && activeGeneration === generation) timer = setTimeout(refresh, document.hidden ? intervalMs * 3 : intervalMs)
+    if (!stopped && activeGeneration === generation && !eventsUrl?.()) timer = setTimeout(refresh, document.hidden ? intervalMs * 3 : intervalMs)
+  }
+
+  function subscribe(){
+    const url=eventsUrl?.()
+    const researchId=url?.match(/\/jobs\/([^/]+)\//)?.[1]
+    if(!url || !researchId)return
+    subscription?.abort()
+    subscription=new AbortController()
+    const current=subscription
+    void consumeRuntimeEvents({runId:researchId,url,signal:current.signal,
+      onEvent:async()=>{if(!current.signal.aborted)await refresh()},
+      onReset:async()=>{if(!current.signal.aborted)await refresh()},
+      onReconnect:reason=>{if(!current.signal.aborted)error.value=reason},
+    }).catch(reason=>{if(!current.signal.aborted)error.value=reason})
   }
 
   function restart() {
     stop()
     stopped = false
     void refresh()
+    subscribe()
   }
 
-  onMounted(refresh)
+  onMounted(()=>{void refresh();subscribe()})
   onBeforeUnmount(stop)
 
   return { job, progress, events, team, loading, error, refresh, restart, stop }

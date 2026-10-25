@@ -26,6 +26,15 @@ def resolve_access(agent: Agent, user_id: str, doc_ids: list[str] | None = None)
         raise HTTPException(exc.status_code, exc.code, headers={"Cache-Control": "no-store"}) from exc
 
 
+@router.get('/cache-metrics')
+def content_cache_metrics(response:Response,user_id:str=Depends(require_user_id),agent:Agent=Depends(get_agent)):
+    resolve_access(agent,user_id,[])
+    if not agent.permission_service.is_admin(user_id):raise HTTPException(403,'administrator_required')
+    from data_persistence.content_cache import metrics
+    response.headers['Cache-Control']='no-store'
+    return {'content_cache':metrics()}
+
+
 class AccessCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     doc_ids: list[str] = Field(max_length=200)

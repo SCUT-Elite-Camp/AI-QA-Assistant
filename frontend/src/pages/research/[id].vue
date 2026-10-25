@@ -21,6 +21,7 @@ import { formatResearchCitations, researchConversationText } from '../../utils/r
 const route = useRoute()
 const router = useRouter()
 const api = useResearchApi()
+const runtimeConfiguration=await $fetch<{enabled:boolean}>('/api/runtime/config').catch(()=>({enabled:false}))
 const { fetchChats } = useChats()
 const { csrf, headerName } = useCsrf()
 const researchId = computed(() => String((route.params as { id?: string }).id ?? ''))
@@ -36,6 +37,8 @@ let chatRegistrationInFlight = false
 
 const { job, progress, events, team, loading, error: pollingError, restart, stop } = useResearchPolling(
   afterEventId => api.getSnapshot(researchId.value, afterEventId),
+  5000,
+  ()=>runtimeConfiguration.enabled?`/api/research/jobs/${researchId.value}/events/stream`:undefined,
 )
 
 watch(job, async (nextJob) => {

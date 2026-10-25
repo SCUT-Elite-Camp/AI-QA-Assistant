@@ -13,6 +13,11 @@ openai>=1.50,<4
 
 # Database & Vector DB (Data Persistence Layer)
 pymilvus==2.3.7
+psycopg[binary,pool]>=3.2,<4
+redis>=5,<7
+langgraph-checkpoint-postgres>=3,<4
+langgraph>=1.2,<2
+langgraph-checkpoint-sqlite>=3,<4
 
 # RAG & Document Pipeline (Data Pipeline Layer)
 rank-bm25>=0.2.2,<1

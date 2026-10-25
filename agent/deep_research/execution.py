@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import os
 from pathlib import Path
 from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -12,9 +13,11 @@ from .manifest import LocalDocumentResolver
 from .planner import ModelResearchPlanner
 from .repository import SQLiteResearchRepository
 from .service import ResearchControlPlane
-from .team import ResearchTeamCoordinator, ResearchRoleModel
+from .team import ResearchRoleModel
+from .discovery import DiscoveryCoordinator
 from .team_runtime import ResearchTeamRuntime
 from .tools import EnterpriseResearchToolAdapter, LocalJsonSearchBackend, LocalResearchToolAdapter
+from data_persistence.sql_database import shared_database_url
 
 
 class ResearchRuntimeService:
@@ -24,7 +27,7 @@ class ResearchRuntimeService:
         self.tool_adapter = tool_adapter
         self.checkpoint_connection = checkpoint_connection
         self.owns_repository = owns_repository
-        self.team = ResearchTeamCoordinator(control_plane, tool_adapter, team_model)
+        self.team = DiscoveryCoordinator(control_plane, tool_adapter, team_model)
         self.team_runtime = ResearchTeamRuntime(control_plane, self.team, checkpointer, stage_hook=stage_hook)
         self.dispatcher = DurableDispatcher(control_plane, executor=self._execute,
                                             recovery_executor=self.team_runtime.resume)
@@ -45,17 +48,28 @@ class ResearchRuntimeService:
         api_base = settings.LLM_API_BASE if report_api_base is None else report_api_base
         api_key = settings.LLM_API_KEY if report_api_key is None else report_api_key
         model = settings.LLM_MODEL if report_model is None else report_model
-        repository = SQLiteResearchRepository(database_path)
-        checkpoint_path = Path(checkpoint_path or Path(database_path).with_suffix('.graph.db'))
-        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(str(checkpoint_path), check_same_thread=False)
+        shared_url = shared_database_url()
+        repository = SQLiteResearchRepository(shared_url or database_path)
+        if shared_url:
+            import psycopg
+            from psycopg.rows import dict_row
+            from .shared_checkpointer import FencedPostgresSaver
+            connection = psycopg.connect(shared_url, autocommit=True, prepare_threshold=0, row_factory=dict_row)
+            checkpointer = FencedPostgresSaver(connection)
+            if os.getenv('AI_QA_SCHEMA_MIGRATION')=='true':
+                checkpointer.setup()
+        else:
+            checkpoint_path = Path(checkpoint_path or Path(database_path).with_suffix('.graph.db'))
+            checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(str(checkpoint_path), check_same_thread=False)
+            checkpointer = SqliteSaver(connection)
         control = ResearchControlPlane(repository, source_resolver=LocalDocumentResolver(documents_dir),
             planner=planner or ModelResearchPlanner(api_base=api_base, api_key=api_key, model=model),
             id_factory=id_factory, access_policy=access_policy)
         adapter = (EnterpriseResearchToolAdapter(search_tool, read_tool, access_policy)
                    if search_tool is not None and access_policy is not None else
                    LocalResearchToolAdapter(LocalJsonSearchBackend(documents_dir), documents_dir))
-        return cls(control, adapter, SqliteSaver(connection), team_model=team_model or
+        return cls(control, adapter, checkpointer, team_model=team_model or
             ResearchRoleModel(api_base=api_base, api_key=api_key, model=model), stage_hook=stage_hook,
             checkpoint_connection=connection, owns_repository=True)
 

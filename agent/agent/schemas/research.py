@@ -189,6 +189,7 @@ class ReportSpec(ResearchContractModel):
     sections: list[str] = Field(default_factory=list, max_length=20)
     include_citations: bool = True
     include_limitations: bool = True
+    max_words: int | None = Field(default=None, ge=1, le=100000)
 
     @field_validator("title")
     @classmethod
@@ -250,6 +251,10 @@ class ResearchBudget(ResearchContractModel):
     max_parallel_agents: int = Field(default=3, ge=1, le=5)
     max_review_rounds: int = Field(default=2, ge=0, le=3)
     max_agent_iterations: int = Field(default=8, ge=2, le=16)
+    max_coordination_rounds: int = Field(default=3, ge=1, le=10)
+    max_stagnant_rounds: int = Field(default=2, ge=1, le=5)
+    max_stage_tokens: int = Field(default=16000, ge=1000, le=100000)
+    max_review_batch_claims: int = Field(default=24, ge=1, le=100)
 
 
 class AcceptanceCriterion(ResearchContractModel):
@@ -299,6 +304,11 @@ class ResearchTask(ResearchContractModel):
     )
     source_ids: list[str] = Field(default_factory=list)
     acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list, max_length=10)
+    hypotheses: list[str] = Field(default_factory=list, max_length=10)
+    method: str = Field(default="Initial source exploration", max_length=1000)
+    continuation_reason: str = Field(default="", max_length=1000)
+    expected_gain: str = Field(default="", max_length=1000)
+    token_allowance: int | None = Field(default=None, ge=1000, le=100000)
     priority: ResearchTaskPriority = ResearchTaskPriority.NORMAL
     max_actions: int = Field(default=4, ge=1, le=50)
     status: ResearchTaskStatus = ResearchTaskStatus.PENDING
@@ -339,7 +349,7 @@ class ResearchPlan(ResearchContractModel):
     tasks: list[ResearchTask] = Field(default_factory=list, max_length=20)
     budget: ResearchBudget = Field(default_factory=ResearchBudget)
     status: ResearchPlanStatus = ResearchPlanStatus.DRAFT
-    execution_mode: Literal["legacy", "coordinator"] = "legacy"
+    execution_mode: Literal["legacy", "coordinator", "discovery"] = "legacy"
     source_files: list[ResearchSourceFile] = Field(default_factory=list)
 
     @field_validator("research_id", "objective")
@@ -363,6 +373,7 @@ class ResearchPlanRevisionRequest(ResearchContractModel):
     objective: str = Field(min_length=1, max_length=4_000)
     tasks: list[ResearchTask] = Field(min_length=1, max_length=20)
     report_spec: ReportSpec = Field(default_factory=ReportSpec)
+    budget: ResearchBudget | None = None
     revision_note: str = Field(default="", max_length=500)
 
     @field_validator("objective", "revision_note")
@@ -534,6 +545,9 @@ class Finding(ResearchContractModel):
     evidence_ids: list[str] = Field(default_factory=list, max_length=20)
     covers: list[str] = Field(default_factory=list, max_length=20)
     supporting_quotes: dict[str, str] = Field(default_factory=dict, max_length=20)
+    finding_type: Literal["direct", "inference", "absence"] = "direct"
+    scope_note: str = Field(default="", max_length=1000)
+    counterevidence_checked: str = Field(default="", max_length=1000)
 
     @field_validator("evidence_ids", "covers")
     @classmethod
@@ -689,6 +703,29 @@ class ResearchLimitation(ResearchContractModel):
         return _normalize_unique_strings(values, "evidence_ids")
 
 
+class AtomicSupport(ResearchContractModel):
+    evidence_id: str
+    doc_id: str
+    document_version: str | None = None
+    content_hash: str
+    locator: str
+    quote: str = Field(min_length=1, max_length=20000)
+
+
+class ResearchAtomicClaim(ResearchContractModel):
+    claim_id: str
+    text: str = Field(min_length=1, max_length=20000)
+    statement: str = Field(min_length=1, max_length=2000)
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    kind: Literal["direct", "inference", "unconfirmed"] = "direct"
+    conditions: str = Field(default="", max_length=2000)
+    reasoning_basis: str = Field(default="", max_length=2000)
+    finding_ids: list[str] = Field(default_factory=list, max_length=30)
+    origin_id: str | None = None
+    supports: list[AtomicSupport] = Field(default_factory=list, max_length=30)
+
+
 class ResearchReport(ResearchContractModel):
     """Persisted Markdown output produced only from verified Claims."""
 
@@ -707,6 +744,9 @@ class ResearchReport(ResearchContractModel):
     review_id: str | None = None
     revision: int = Field(default=1, ge=1)
     coordinator_approved: bool = False
+    atomic_claims: list[ResearchAtomicClaim] = Field(default_factory=list, max_length=500)
+    offset_encoding: Literal["unicode_codepoints"] = "unicode_codepoints"
+    exploration_stop_reason: str | None = None
 
     @field_validator("claim_ids", "evidence_ids")
     @classmethod
@@ -959,7 +999,13 @@ class ResearchPlanValidator:
                     )
                 )
 
-            if not task.acceptance_criteria:
+            if plan.execution_mode == "discovery" and task.acceptance_criteria:
+                issues.append(PlanIssue("research_discovery_criteria_retired", f"tasks[{index}].acceptance_criteria",
+                    "Initial directions cannot impose guessed mandatory answers."))
+            if task.token_allowance and task.token_allowance > plan.budget.max_stage_tokens:
+                issues.append(PlanIssue('research_task_stage_budget_exceeded', f'tasks[{index}].token_allowance',
+                    'Task token allowance cannot exceed the approved stage ceiling.'))
+            if plan.execution_mode != "discovery" and not task.acceptance_criteria:
                 issues.append(
                     PlanIssue(
                         "research_task_acceptance_criteria_missing",

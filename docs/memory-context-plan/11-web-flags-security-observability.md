@@ -1,5 +1,8 @@
 # 11-Web 开关、BFF 降级与脱敏可观测性
 
+2026-10-23：下文 cache=true 拒绝是当时的 Unit 11 计划。当前可选原始记录缓存已替代该
+拒绝约束；配置和权限边界以[缓存契约](../scaling/redis-content-cache.md)为准。
+
 ## 目标、前置与施工位置
 
 在 Web BFF 实施与 11-Agent 完全一致的开关语义、一次性公开 chat 回退、Fact route gate 与无正文指标。

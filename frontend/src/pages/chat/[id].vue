@@ -4,6 +4,7 @@ import { useTextareaAutosize } from '@vueuse/core'
 import { $fetch } from 'ofetch'
 import { Chat } from '@ai-sdk/vue'
 import { DefaultChatTransport } from 'ai'
+import { createResumableChatFetch,cancelActiveRuntimeChat } from '../../utils/resumableChat'
 import type { UIMessage } from 'ai'
 import { useToast } from '@nuxt/ui/composables'
 import { useModels } from '../../composables/useModels'
@@ -41,6 +42,7 @@ const router = useRouter()
 const toast = useToast()
 const showHitRateDrawer = ref(false)
 const liveAnswer = ref<SmoothAnswerView | null>(null)
+const runtimeStage=ref('')
 const smoothAnswer = createSmoothAnswer({
   onUpdate: view => { liveAnswer.value = view },
   instant: () => document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -155,17 +157,25 @@ const plusMenuItems = computed(() => [
 
 
 
+const runtimeConfiguration=await $fetch<{enabled:boolean}>('/api/runtime/config').catch(()=>({enabled:false}))
 const chat = new Chat({
   id: data?.id,
   messages: data?.messages,
   transport: new DefaultChatTransport({
     api: `/api/chats/${data?.id}`,
+    fetch:createResumableChatFetch(runtimeConfiguration.enabled),
+    prepareReconnectToStreamRequest:()=>({api:`/api/chats/${data?.id}/runs/active`}),
     headers: { [headerName]: csrf() },
     body: {
       get model() { return model.value },
     },
   }),
   onData: (dataPart) => {
+    if(dataPart.type==='data-run-progress'){
+      const progress=dataPart.data as {stage?:string,status?:string}
+      const labels:Record<string,string>={queued:'Waiting for capacity',running:'Working',preparing:'Preparing context',retrieving:'Retrieving evidence',generating:'Generating answer',persisting:'Saving answer',verifying:'Checking sources'}
+      runtimeStage.value=labels[progress.stage || progress.status || ''] || 'Working'
+    }
     if (dataPart.type === 'data-answer-preview') {
       const value = dataPart.data as { messageId: string, delta?: string, reset?: boolean, phase?: 'start' | 'complete', text?: string }
       if (value.phase === 'complete') smoothAnswer.finish(value.messageId, value.text || '')
@@ -178,10 +188,12 @@ const chat = new Chat({
     }
   },
   onFinish: ({ message, isAbort, isDisconnect, isError }) => {
+    runtimeStage.value=''
     if (isAbort || isDisconnect || isError) smoothAnswer.cancel()
     else smoothAnswer.commit(message.id)
   },
   onError(error) {
+    runtimeStage.value=''
     smoothAnswer.cancel()
     let message = error.message
     if (typeof message === 'string' && message[0] === '{') {
@@ -204,8 +216,14 @@ const isResponding = computed(() => chat.status === 'streaming' || chat.status =
 const displayStatus = computed(() => chat.status === 'ready' && liveAnswer.value?.pending ? 'streaming' : chat.status)
 provide('is-chat-streaming', isResponding)
 
-function stopResponse() {
+async function stopResponse() {
   if (smoothAnswer.flushFinal()) return
+  if(runtimeConfiguration.enabled){
+    try{await cancelActiveRuntimeChat(activeChatId.value,{[headerName]:csrf()})}catch{
+      toast.add({description:'The cancellation request could not be confirmed. The task may still be running.',color:'error'})
+      return
+    }
+  }
   smoothAnswer.cancel()
   chat.stop()
 }
@@ -533,8 +551,13 @@ function handleGlobalMouseDown(e: MouseEvent) {
   floatAskPos.value = null
 }
 
-onMounted(() => {
+onMounted(async () => {
   document.addEventListener('mousedown', handleGlobalMouseDown)
+
+  if(runtimeConfiguration.enabled){
+    const active=await $fetch<{run_id:string|null}>(`/api/chats/${activeChatId.value}/runs/active`).catch(()=>null)
+    if(active?.run_id){await chat.resumeStream();return}
+  }
 
   if (isOwner.value && data?.messages?.length === 1 && data.messages[0]?.role === 'user') {
     chat.regenerate()
@@ -753,6 +776,7 @@ onBeforeUnmount(() => {
             >
               <template #indicator>
                 <ProgressIndicator :status="chat.status" :messages="chat.messages" />
+                <p v-if="runtimeStage && isResponding" class="text-xs text-muted mt-2" aria-live="polite">{{ runtimeStage }}</p>
               </template>
 
               <template #content="{ message }">

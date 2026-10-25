@@ -46,6 +46,7 @@ export interface ReportSpec {
   sections: string[]
   include_citations: boolean
   include_limitations: boolean
+  max_words?: number | null
 }
 
 export interface ResearchRequest {
@@ -74,6 +75,11 @@ export interface ResearchTask {
   allowed_tools: string[]
   source_ids: string[]
   acceptance_criteria: AcceptanceCriterion[]
+  hypotheses?: string[]
+  method?: string
+  continuation_reason?: string
+  expected_gain?: string
+  token_allowance?: number | null
   priority: 'critical' | 'normal' | 'optional'
   max_actions: number
   status: ResearchTaskStatus
@@ -88,6 +94,10 @@ export interface ResearchBudget {
   max_parallel_agents?: number
   max_review_rounds?: number
   max_agent_iterations?: number
+  max_coordination_rounds?: number
+  max_stagnant_rounds?: number
+  max_stage_tokens?: number
+  max_review_batch_claims?: number
 }
 
 export interface ResearchPlan {
@@ -102,7 +112,7 @@ export interface ResearchPlan {
   tasks: ResearchTask[]
   budget: ResearchBudget
   status: 'draft' | 'awaiting_approval' | 'approved' | 'superseded'
-  execution_mode?: 'legacy' | 'coordinator'
+  execution_mode?: 'legacy' | 'coordinator' | 'discovery'
   source_files?: { doc_id: string, title: string, version: string | null }[]
 }
 
@@ -111,6 +121,7 @@ export interface ResearchPlanRevisionRequest {
   objective: string
   tasks: ResearchTask[]
   report_spec: ReportSpec
+  budget?: ResearchBudget
   revision_note: string
 }
 
@@ -157,6 +168,23 @@ export interface ResearchReport {
   review_id?: string | null
   revision?: number
   coordinator_approved?: boolean
+  atomic_claims?: ResearchAtomicClaim[]
+  offset_encoding?: 'unicode_codepoints'
+  exploration_stop_reason?: string | null
+}
+
+export interface ResearchAtomicClaim {
+  claim_id: string
+  text: string
+  statement: string
+  start: number
+  end: number
+  kind: 'direct' | 'inference' | 'unconfirmed'
+  conditions: string
+  reasoning_basis: string
+  finding_ids: string[]
+  supports: { evidence_id: string, doc_id: string, document_version: string | null,
+    content_hash: string, locator: string, quote: string }[]
 }
 
 export interface ResearchCitation {
@@ -295,6 +323,9 @@ export interface ResearchTeamSummary {
   reviews: { review_id: string, revision: number, reviewer_agent_id: string, status: string,
     issues: { issue_id: string, description: string, suggestion: string }[] }[]
   completion_tokens_used: number
+  exploration_decisions?: { round_index: number, action: string, reason: string }[]
+  agent_meters?: { agent_id: string, role: string, model_calls: number, reported_completion_tokens: number,
+    unknown_completion_reservations: number, tool_calls: number, tool_failures: number, tool_duration_ms: number }[]
 }
 
 export interface ResearchApiError {

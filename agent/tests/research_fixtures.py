@@ -45,10 +45,7 @@ class FixtureResearchPlanner:
             task_id=f"task-{index}", question=question, purpose=purpose,
             dependencies=[] if index == 1 else [f"task-{index - 1}"],
             allowed_tools=["keyword_search", "read_document_range"], source_ids=scoped_ids,
-            acceptance_criteria=[AcceptanceCriterion(
-                criterion_id=f"criterion-{index}", dimension=dimension,
-                target=target, required=required,
-            )],
+            acceptance_criteria=[], hypotheses=[target],
             priority=ResearchTaskPriority.CRITICAL if required else ResearchTaskPriority.NORMAL,
             max_actions=actions,
         ) for index, (question, purpose, target, dimension, actions, required)
@@ -63,7 +60,7 @@ class FixtureResearchPlanner:
             source_scope=request.source_scope,
             report_spec=request.report_spec,
             manifest_hash=manifest.manifest_hash,
-            execution_mode="coordinator",
+            execution_mode="discovery",
             source_files=[{"doc_id": d.doc_id, "title": d.title, "version": d.version} for d in manifest.documents],
             tasks=tasks,
             budget=ResearchBudget(

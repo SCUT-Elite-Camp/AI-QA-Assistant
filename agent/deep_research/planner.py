@@ -6,11 +6,10 @@ import json
 from agent.config.settings import settings
 from agent.llm.provider_options import apply_provider_options
 from typing import Protocol
-from .model_budget import completion_budget_scope, post_completion, with_completion_budget
+from .model_budget import completion_budget_scope, post_completion, with_completion_budget, ResearchTokenBudgetExceeded
 from .team_contracts import unwrap_json_object
 
 from agent.schemas.research import (
-    AcceptanceCriterion,
     ResearchBudget,
     ResearchPlan,
     ResearchPlanStatus,
@@ -83,32 +82,38 @@ class ModelResearchPlanner:
                     max_runtime_seconds=900,
                 ),
                 status=ResearchPlanStatus.AWAITING_APPROVAL,
-                execution_mode="coordinator",
+                execution_mode="discovery",
                 source_files=[{"doc_id": d.doc_id, "title": d.title, "version": d.version}
                               for d in manifest.documents],
             )
             return ResearchPlanValidator.validate_or_raise(plan)
+        except ResearchTokenBudgetExceeded:
+            raise
         except Exception as exc:
             raise PlannerError("research_planning_failed") from exc
 
     def _team_tasks(self, request: ResearchRequest, manifest: SourceManifest) -> list[ResearchTask]:
         files = [{"number": i, "title": d.title, "version": d.version}
                  for i, d in enumerate(manifest.documents, 1)]
-        data = self._chat({"model": self.model, "temperature": 0.1, "max_tokens": 1800,
+        data = self._chat({"model": self.model, "temperature": 0.1, "max_tokens": 3072,
             "response_format": {"type": "json_object"}, "messages": [
                 {"role": "system", "content":
                  "You are the Research coordinator, planning before any exploration. Receive the user question "
                  "and complete authorized file catalogue. File titles are routing hints, never evidence. "
                  "Return json {\"tasks\":[{\"task_id\":\"task-1\",\"question\":string,\"purpose\":string,"
-                 "\"dependencies\":[],\"source_numbers\":[1],\"criteria\":[\"specific requested fact to establish\"]}]}. "
+                 "\"dependencies\":[],\"source_numbers\":[1],\"hypotheses\":[\"tentative exploration question, not a premise\"]}]}. "
                  "Create 2 to 5 focused tasks for independent explorers. Independent tasks MUST have empty "
                  "dependencies so they can run in parallel. Use dependencies only for necessary prerequisite results. "
-                 "Use only file numbers from the catalogue. Cover each requested aspect with concrete acceptance "
-                 "criteria. Do not assume a capability, configuration value, error mapping or implementation exists. "
-                 "Ask explorers to establish facts or report explicit gaps, historical scope and contradictions. "
+                 "Use only file numbers from the catalogue as INITIAL routing hints. Plan thematic directions, "
+                 "not one task per file. You have not read bodies and cannot know mandatory answer facts. "
+                 "Do not generate criteria or required answers. The user's exact objective is authoritative; "
+                 "your hypotheses are tentative and may be disproved, changed or left unresolved. "
+                 "Allow discoveries, relationships, contradictions and follow-up branches within the approved catalogue. "
+                 "Unknown within the examined scope never proves nonexistence. "
                  "The human will edit and approve this exact plan; you will subsequently coordinate, not explore. "
                  "Write task text in English."},
-                {"role": "user", "content": json.dumps({"question": request.query, "files": files}, ensure_ascii=False)}]})
+                {"role": "user", "content": json.dumps({"question": request.query, "user_notes": request.user_notes,
+                    "report_spec": request.report_spec.model_dump(mode='json'), "files": files}, ensure_ascii=False)}]})
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
             raise PlannerError("research_plan_truncated")
@@ -121,15 +126,13 @@ class ModelResearchPlanner:
             numbers = spec.get("source_numbers", [])
             if not numbers or any(type(n) is not int or not 1 <= n <= len(files) for n in numbers):
                 raise PlannerError("research_plan_source_outside_catalogue")
-            criteria = spec.get("criteria", [])
-            if not 1 <= len(criteria) <= 5:
-                raise PlannerError("research_plan_criteria_required")
+            if spec.get("criteria"):
+                raise PlannerError("research_discovery_criteria_retired")
             tasks.append(ResearchTask(task_id=spec.get("task_id", f"task-{index}"),
                 question=spec["question"], purpose=spec["purpose"], dependencies=spec.get("dependencies", []),
                 source_ids=list(dict.fromkeys(manifest.documents[n - 1].doc_id for n in numbers)),
                 allowed_tools=["keyword_search", "read_document_range"], max_actions=6,
-                acceptance_criteria=[AcceptanceCriterion(criterion_id=f"criterion-{index}-{j}",
-                    dimension="evidence", target=target, required=True) for j, target in enumerate(criteria, 1)]))
+                hypotheses=spec.get("hypotheses", []), acceptance_criteria=[]))
         return tasks
 
 

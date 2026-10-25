@@ -13,6 +13,7 @@
 
 import logging
 import sqlite3
+from data_persistence.sql_database import connect_database, shared_database_url
 from contextlib import contextmanager
 from typing import Optional
 
@@ -69,14 +70,14 @@ class PermissionService:
     """根据用户身份计算其可访问的 doc_id 列表。"""
 
     def __init__(self, db_path: Optional[str] = None, *, source_provider=None) -> None:
-        self.db_path = db_path or settings.WEB_SQLITE_PATH
+        self.db_path = db_path or shared_database_url() or settings.WEB_SQLITE_PATH
         self.source_provider = source_provider or SourceAccessProvider()
 
     @contextmanager
     def _connect(self):
         # sqlite3.Connection's own context manager commits but does not close.
         # Thousands of per-boundary reads must not retain connections/locks.
-        connection = sqlite3.connect(self.db_path, timeout=5)
+        connection = connect_database(self.db_path, namespace="public", timeout=5)
         try:
             yield connection
         finally:

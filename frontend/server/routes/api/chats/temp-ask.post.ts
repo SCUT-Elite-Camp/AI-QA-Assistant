@@ -11,6 +11,9 @@ import { tables, useDrizzle, eq, and } from '../../../utils/drizzle'
 import { appendMessage, createCurrentMessageHandoff, persistCurrentUserMessage } from '../../../utils/messageLifecycle'
 import { buildPersistentMemoryContext } from '../../../utils/persistentMemoryContext'
 import { parseAnswerClaims } from '../../../../shared/answerClaims'
+import { multiInstanceEnabled } from '../../../utils/sharedRuntime'
+import { H3Event,getRequestIP } from 'nitro/h3'
+import { createHash } from 'node:crypto'
 
 /** Selection exploration is an isolated server-owned conversation, not client-supplied memory. */
 export default defineHandler(async (event) => {
@@ -39,10 +42,22 @@ export default defineHandler(async (event) => {
     }
     chat = owned.chat
   } else {
+    const sharedId=multiInstanceEnabled()?`selection-${createHash('sha256').update(`${userId}:${last.id}`).digest('hex').slice(0,40)}`:undefined
     ;[chat] = await db.insert(tables.chats).values({ title: 'Selection Q&A', userId,
-      visibility: 'private', isBranch: true, evidenceProvenance: authoredProvenance() }).returning()
+      ...(sharedId?{id:sharedId}:{}),visibility: 'private', isBranch: true, evidenceProvenance: authoredProvenance() }).onConflictDoNothing().returning()
+    if(!chat && sharedId)chat=(await requireOwnedChat(event,sharedId)).chat
   }
   if (!chat) throw new HTTPError({ statusCode: 500, statusMessage: 'chat_create_failed' })
+  if(multiInstanceEnabled()){
+    const headers=new Headers(event.req.headers);headers.set('Content-Type','application/json')
+    const request=new Request(`${new URL(event.req.url).origin}/api/chats/${encodeURIComponent(chat.id)}`,{method:'POST',headers,body:JSON.stringify({messages:[{id:last.id,role:'user',parts:[{type:'text',text:query}]}]})})
+    // Carry the socket address from the already validated incoming request;
+    // forwarded headers are never a source of transport authorization.
+    Object.defineProperty(request,'ip',{value:getRequestIP(event,{xForwardedFor:false})})
+    const executionEvent=new H3Event(request,{params:{id:chat.id}})
+    const {submitChatRun}=await import('../../../utils/runtimeChat')
+    return Response.json({...await submitChatRun(executionEvent),chat_id:chat.id,temporary:true,current_message_id:last.id},{status:202})
+  }
   const current = await persistCurrentUserMessage(db, { chatId: chat.id, id: last.id, parts: [{ type: 'text', text: query }] })
   let saved = await db.query.messages.findFirst({ where: and(eq(tables.messages.chatId, chat.id),
     eq(tables.messages.requestId, current.id), eq(tables.messages.role, 'assistant')) })

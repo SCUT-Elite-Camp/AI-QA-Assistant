@@ -1,5 +1,9 @@
 # 隔离联调运行与复现
 
+2026-10-22：多实例模式需要额外的 PostgreSQL 显式迁移、Redis 与独立 Worker，不能把下文
+单机 SQLite/dispatcher 配置直接复制到多台机器。请使用[共享运行手册](../scaling/redis-multi-instance-runbook.md)。
+功能默认关闭；[一万连接容量尚未通过](../scaling/redis-multi-instance-implementation-20261022.md)。
+
 2026-10-20：Fact 实现已移除，包括提议、确认、撤销、固定命令召回、API、界面、配置开关和模型上下文。当前会话记忆只包含 Snapshot 与 Tail；Topic 摘要独立保留。历史 Fact 设计与迁移仅供追溯，现存 `memory_facts` 表不再由应用读写，本次不清空运行数据库。Web 与 Agent 必须同步更新；旧 `facts` / `fact_proposals` / `recall` 字段不再属于内部契约。
 
 2026-10-15 上传运行变更：仅启动 Web 与 Agent；附件 HTTP API 已合入 Agent 的

@@ -1,5 +1,8 @@
 # 11-Agent 开关、安全与脱敏可观测性
 
+2026-10-23：下文 cache=true 拒绝是当时的 Unit 11 计划。当前可选数据缓存已替代该拒绝
+约束；配置和权限边界以[缓存契约](../scaling/redis-content-cache.md)为准。
+
 ## 目标、前置与施工位置
 
 为 Agent Memory policy 增加可验证的默认关闭开关、无 Redis 的配置拒绝和不含正文的观测事件。此单元不

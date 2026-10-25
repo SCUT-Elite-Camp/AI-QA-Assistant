@@ -106,6 +106,12 @@ class ResearchControlPlane:
     ) -> ResearchJob:
         """Persist a durable created Job before any planning work starts."""
 
+        if request.report_spec.max_words is None:
+            import re
+            match = re.search(r'\b(?:at most|no more than)\s+(\d{1,5})\s+words\b', request.query, re.I)
+            if match and int(match[1]) > 0:
+                request = request.model_copy(update={'report_spec': request.report_spec.model_copy(update={'max_words': int(match[1])})})
+
         if self.access_policy is not None:
             request = self.access_policy.authorize_request(request, user_id, self.source_resolver)
         research_id = self.id_factory()
@@ -180,7 +186,14 @@ class ResearchControlPlane:
                 plan = self.repository.get_plan(research_id, version=1)
             except ResearchNotFoundError:
                 from .access import model_access_scope
-                with model_access_scope(lambda: self.authorize_job(planning_job, manifest)):
+                from .model_budget import completion_budget_scope
+                from .metering import agent_meter_scope
+                with model_access_scope(lambda: self.authorize_job(planning_job, manifest)), completion_budget_scope(
+                    spent=self.repository.model_tokens_used(research_id, "planning"),
+                    request_reserve_hook=lambda tokens, inputs: self.repository.reserve_model_tokens(
+                        research_id, tokens, settings.RESEARCH_MODEL_TOTAL_TOKENS, input_tokens=inputs, phase="planning"),
+                    request_settle_hook=self.repository.settle_model_tokens), agent_meter_scope(
+                        self.repository, research_id, 'planner-' + research_id, 'planner', 'planning', settings.RESEARCH_MODEL_TOTAL_TOKENS):
                     plan = self.planner.create_plan(
                         planning_job.request,
                         manifest,
@@ -219,10 +232,15 @@ class ResearchControlPlane:
             self._mark_failed_if_possible(research_id, "planning", "planning_failed")
             raise
         except Exception as exc:
-            self._mark_failed_if_possible(research_id, "planning", "planning_failed")
+            from .model_budget import ResearchTokenBudgetExceeded
+            from .team_contracts import research_error_code
+            code = str(exc) if isinstance(exc, ResearchTokenBudgetExceeded) else "planning_failed"
+            safe_detail = research_error_code(exc)
+            self._mark_failed_if_possible(research_id, "planning", code)
             raise ResearchControlPlaneError(
-                "planning_failed",
-                str(exc) or exc.__class__.__name__,
+                code,
+                "Research planning could not complete within the available resources." if code != "planning_failed"
+                else safe_detail if safe_detail.startswith("research_") else "Research planning failed.",
             ) from exc
 
     def get_job(self, research_id: str) -> ResearchJob:
@@ -271,6 +289,7 @@ class ResearchControlPlane:
                 "objective": revision.objective,
                 "tasks": reset_tasks,
                 "report_spec": revision.report_spec,
+                "budget": revision.budget or current.budget,
                 "status": ResearchPlanStatus.AWAITING_APPROVAL,
             }
         )
@@ -341,7 +360,7 @@ class ResearchControlPlane:
                 "SourceManifest has changed since the Job was created",
             )
         plan = self.get_plan(research_id, plan_version)
-        if plan.execution_mode != "coordinator":
+        if plan.execution_mode != "discovery":
             raise ResearchControlPlaneError("research_legacy_restart_required",
                 "This saved plan uses the retired workflow. Start a new research job and approve its new plan.")
         if plan.manifest_hash != manifest_hash:
@@ -392,7 +411,7 @@ class ResearchControlPlane:
 
     def cancel_job(self, research_id: str) -> ResearchJob:
         job = self.get_job(research_id)
-        active_team = bool(job.plan_version and self.get_plan(research_id).execution_mode == "coordinator")
+        active_team = bool(job.plan_version and self.get_plan(research_id).execution_mode == "discovery")
         cancelled = self.repository.transition_job(
             research_id,
             expected_statuses=[

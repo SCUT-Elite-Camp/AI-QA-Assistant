@@ -1,11 +1,12 @@
 from typing import Any
 
 from agent.prompt.templates import ANSWER_RULES, SYSTEM_ROLE
+from data_persistence.static_resources import resource
 
 
 class PromptBuilder:
     def build(self, query: str, context: str = "") -> str:
-        return f"""{SYSTEM_ROLE}
+        return f"""{resource('prompt.legacy.system',SYSTEM_ROLE)}
 
 用户问题：
 {query}
@@ -14,5 +15,5 @@ class PromptBuilder:
 {context}
 
 严格约束：
-{ANSWER_RULES}
+{resource('prompt.legacy.rules',ANSWER_RULES)}
 """

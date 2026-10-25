@@ -27,8 +27,16 @@ export function createAnswerClaimMarkup(source: () => string, claims: () => Answ
         let prefix = canonical(visible(prefixTree.nodes))
         // An unfinished Markdown delimiter in a prefix is syntax in the full body.
         while (!full.startsWith(prefix) && /[*_#`>\-\\\[(!]$/.test(prefix)) prefix = prefix.slice(0, -1)
-        const text = canonical(visible(claimTree.nodes))
-        if (!full.startsWith(prefix) || full.slice(prefix.length, prefix.length + text.length) !== text) return
+        let text = canonical(visible(claimTree.nodes))
+        if (!full.startsWith(prefix)) return
+        if (full.slice(prefix.length, prefix.length + text.length) !== text) {
+          // A table row is meaningful only inside its table. Parse the complete
+          // prefix through the span end, rather than treating its pipes as prose.
+          const endTree = await parse(chars.slice(0, claim.end).join('').replace(/\[\d+\]/g, ''))
+          const through = canonical(visible(endTree.nodes))
+          if (!through.startsWith(prefix) || !full.startsWith(through)) return
+          text = through.slice(prefix.length)
+        }
         if (text) ranges.push({ start: prefix.length, end: prefix.length + text.length, id: claim.claim_id })
       }
       let cursor = 0
@@ -46,8 +54,8 @@ export function createAnswerClaimMarkup(source: () => string, claims: () => Answ
           if (/^\[\d+\]$/.test(piece)) { segments.push({ text: piece }); continue }
           for (const char of piece) {
             // Inter-claim whitespace belongs to layout, not the next assertion.
-            const range = ranges.find(item => (/\s/u.test(char) ? item.start < cursor : item.start <= cursor) && cursor < item.end)
-            const id = range?.id
+            const matching = ranges.filter(item => (/\s/u.test(char) ? item.start < cursor : item.start <= cursor) && cursor < item.end)
+            const id = matching.length ? [...new Set(matching.map(item => item.id))].sort().join(',') : undefined
             const last = segments[segments.length - 1]
             if (last && last.id === id) last.text += char
             else segments.push({ id, text: char })

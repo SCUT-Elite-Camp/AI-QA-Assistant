@@ -1,5 +1,22 @@
 # Web / Agent / Toolset 接入契约
 
+2026-10-23：新增可选[数据缓存](../scaling/redis-content-cache.md)，仅缓存原始 Memory、
+企业候选、热投影和静态资源 payload。命中后继续当前归属、原生权限、来源版本/hash 检查；
+内部 Memory DTO 与普通历史快照政策不变。
+
+2026-10-22：共享模式的 Chat POST 返回 202 持久任务，独立 Worker 经服务端内部入口执行；
+浏览器按资源应用游标订阅 SSE，重连不重新提交问题。新增安全执行 header、Redis 会话撤销、
+PG fence 与 Research SSE 详见[共享接口/部署契约](../scaling/redis-multi-instance-runbook.md)。
+默认本地模式保持原接口；既有 CSRF、所有权、原生来源和版本/hash 门禁继续适用。
+
+2026-10-20 Research 审阅升级为 audit v2：逐句/表格行核验、必答项覆盖、否定结论的
+反证检查均形成结构化记录；只有检查数量的旧审阅不能批准新报告。来源权威、生效/
+更新时间和替代关系随冻结 Manifest 传入汇总与审阅，不以 hash 有效替代现行权威判断。
+Snapshot `team.model_usage` 新增当前任务规划/执行的已知 token 与未知预留账目；同一
+Research DB 跨任务、跨重启累计窗口额度，浏览器不能重置。既有生产权限、开发模式
+例外、来源版本/hash、审批及精确稿件放行边界不变。详见
+[Research 预算](../../agent/docs/research_generation_budget.md)。
+
 2026-10-20：Fact 实现已移除，包括提议、确认、撤销、固定命令召回、API、界面、配置开关和模型上下文。当前会话记忆只包含 Snapshot 与 Tail；Topic 摘要独立保留。历史 Fact 设计与迁移仅供追溯，现存 `memory_facts` 表不再由应用读写，本次不清空运行数据库。Web 与 Agent 必须同步更新；旧 `facts` / `fact_proposals` / `recall` 字段不再属于内部契约。
 
 2026-10-16 检索默认使用本地英文 Cross-Encoder，把 20 个候选重排到 TopK（默认 5）。
@@ -71,13 +88,21 @@ Fast 保留原问题及最多三个规划子查询，候选数为 10–20；读�
 
 Deep Research 默认使用当前用户可访问的全部企业 Confluence 文档，网页不再要求选源。
 
-新建 Research Plan 使用 `execution_mode=coordinator`，并返回 `source_files` 供人工审阅
-文件目录及修改任务分工、依赖和验收目标；任何修改产生新 version，必须重新批准。
-批准后并行探索，主 Agent 只协调/汇总，独立 Reviewer 核实证据。未通过稿连同建议交给
+2026-10-21：新建 Research Plan 使用 `execution_mode=discovery`，并返回 `source_files`
+供人工审阅文件目录、初步方向、暂定假设和资源限制。目录规划不再生成强制必答项。
+任务、目标、输出约束或预算修改产生新 version，必须重新批准。批准后可根据新线索在
+冻结授权目录内调整分工、多轮并行探索；研究子 Agent 交付章节和原子断言，独立综合
+子 Agent 撰写整体结论，主 Agent 只协调/组装。Reviewer 按 audit v3 核验原子断言的
+语义支持并检查全文漏标、矛盾和范围表述，程序检查位置、来源身份、精确引文及词数。
+未通过稿连同可定位建议交给
 新修订 Agent，复审通过且主 Agent 最后确认后才释放报告。Snapshot 新增 nullable
 `team`，展示 Agent、各稿审阅状态和修改建议；报告新增 `revision/review_status/review_id/
 coordinator_approved`。执行期间支持取消。已发布报告不能用旧冲突选择命令绕过复审改写。
-阶段、预算、恢复兼容性见 [team architecture](../../agent/docs/research_team_architecture.md)。
+断言位置使用 Unicode code points；一个片段可含多个断言，一个断言可绑定多份来源。
+前端复用 Thinking 的断言查看与 Reader。Snapshot/Trace 增加章节、探索决定和逐 Agent
+运行时账目，已知 usage、未知预留、推理子集与工具次数/耗时分别记录。旧 coordinator
+计划保留读取，执行需新建并批准 discovery 计划。
+阶段、预算、恢复兼容性见 [discovery architecture](../../agent/docs/research_discovery_architecture.md)。
 
 用户 2026-10-19 指定的本地开发例外：Agent 设置 `RESEARCH_DEVELOPMENT_MODE=true`
 且 `HOST` 为 loopback 时，启用的已登录用户拥有完整 Research 目录文件的访问权，不做

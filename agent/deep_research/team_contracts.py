@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import Field, model_validator
-from agent.schemas.research import ResearchContractModel, ResearchReport
+from agent.schemas.research import ResearchContractModel, ResearchReport, ResearchAtomicClaim
 import re
 
 
@@ -41,7 +41,7 @@ def report_digest(report: ResearchReport) -> str:
 class AgentResult(ResearchContractModel):
     agent_id: str
     research_id: str
-    role: Literal["explorer", "repair"]
+    role: Literal["explorer", "repair", "synthesis"]
     task_id: str
     status: Literal["succeeded", "failed", "blocked"]
     finding_ids: list[str] = Field(default_factory=list)
@@ -49,13 +49,16 @@ class AgentResult(ResearchContractModel):
     missing: list[str] = Field(default_factory=list)
     actions_used: int = 0
     error_code: str | None = None
+    chapter_ids: list[str] = Field(default_factory=list)
+    leads: list[dict] = Field(default_factory=list, max_length=30)
+    stop_reason: str = "stage_complete"
 
 
 class AgentStep(ResearchContractModel):
     step_id: str
     research_id: str
     agent_id: str
-    role: Literal["explorer", "repair", "reviewer", "coordinator"]
+    role: Literal["explorer", "repair", "reviewer", "coordinator", "synthesis", "planner"]
     task_id: str | None = None
     action: str
     evidence_ids: list[str] = Field(default_factory=list)
@@ -87,6 +90,7 @@ class ReviewIssue(ResearchContractModel):
     suggestion: str = Field(min_length=1, max_length=2000)
     block_ids: list[int] = Field(default_factory=list, max_length=100)
     evidence_ids: list[str] = Field(default_factory=list, max_length=200)
+    claim_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
 class ReportReview(ResearchContractModel):
@@ -100,6 +104,10 @@ class ReportReview(ResearchContractModel):
     issues: list[ReviewIssue] = Field(default_factory=list, max_length=100)
     checked_citation_numbers: list[int] = Field(default_factory=list, max_length=200)
     checked_block_ids: list[int] = Field(default_factory=list, max_length=200)
+    audit_version: int = 1
+    assertion_checks: list[dict] = Field(default_factory=list, max_length=500)
+    coverage_checks: list[dict] = Field(default_factory=list, max_length=200)
+    full_text_review: dict = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     @model_validator(mode="after")
@@ -117,3 +125,27 @@ class CoordinatorApproval(ResearchContractModel):
     review_id: str
     approved: bool
     issues: list[str] = Field(default_factory=list)
+
+
+class ChapterPackage(ResearchContractModel):
+    chapter_id: str
+    research_id: str
+    agent_id: str
+    task_id: str
+    title: str = Field(min_length=1, max_length=200)
+    markdown: str = Field(min_length=1, max_length=60000)
+    section: Literal["summary", "analysis", "limitations"] = "analysis"
+    claims: list[ResearchAtomicClaim] = Field(default_factory=list, max_length=300)
+    explored_evidence_ids: list[str] = Field(default_factory=list, max_length=200)
+    uncertainties: list[str] = Field(default_factory=list, max_length=30)
+    leads: list[dict] = Field(default_factory=list, max_length=30)
+
+
+class ExplorationDecision(ResearchContractModel):
+    decision_id: str
+    research_id: str
+    round_index: int
+    action: Literal["dispatch", "stop"]
+    reason: str = Field(min_length=1, max_length=2000)
+    tasks: list[dict] = Field(default_factory=list, max_length=20)
+    evidence_signature: str

@@ -64,7 +64,7 @@ def test_progress_and_incremental_events_cover_full_http_flow(
             f"/api/research/jobs/{rid}/progress"
         ).json()
         assert awaiting["status"] == "awaiting_approval"
-        assert awaiting["task_total"] == len(awaiting["tasks"]) == 2
+        assert awaiting["task_total"] == len(awaiting["tasks"]) == 1
         plan = client.get(
             f"/api/research/jobs/{rid}/plan"
         ).json()
@@ -97,7 +97,7 @@ def test_progress_and_incremental_events_cover_full_http_flow(
         assert completed["result_status"] == "complete"
         assert completed["current_stage"] == "completed"
         assert completed["progress_percent"] == 100
-        assert completed["task_completed"] == completed["task_total"] == 2
+        assert completed["task_completed"] == completed["task_total"] == 1
         assert completed["evidence_count"] >= 2
         assert completed["finding_count"] >= 1
         assert all(task["status"] == "succeeded" for task in completed["tasks"])

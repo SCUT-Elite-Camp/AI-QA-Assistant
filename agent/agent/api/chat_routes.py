@@ -8,8 +8,9 @@ from agent.agent import Agent
 from agent.auth import verify_agent_key
 from agent.streaming.sse import build_sse_event
 from agent.service.permission_service import PermissionResolutionError
+from agent.api.model_actor import request_model_actor
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(request_model_actor)])
 
 
 _agent_instance: Optional[Agent] = None

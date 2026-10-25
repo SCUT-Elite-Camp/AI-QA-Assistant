@@ -22,6 +22,7 @@
 | [knowledge-navigation](knowledge-navigation/README.md) | Section / Wiki 导航设计、接入边界与历史实现报告 |
 | [personal-library](personal-library/README.md) | 个人库运维、部署、人工验收与实现记录 |
 | [memory-context-plan](memory-context-plan/README.md) | Memory 分单元施工计划、契约及测试夹具 |
+| [scaling](scaling/README.md) | 多实例、Redis 共享会话、配额与事件续传实现、部署及容量验证缺口 |
 | [testing](testing/README.md) | 整合交接、回答质量、UI 复测与历史修复证据 |
 | [archive/q1](archive/q1/README.md) | 2026 年 7 月 Q1 历史需求与 API 规格 |
 

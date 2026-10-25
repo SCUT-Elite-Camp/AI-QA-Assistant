@@ -16,6 +16,7 @@ from agent.service.access_guard import check_model_access
 from agent.service.permission_service import PermissionResolutionError
 from agent.tools.argument_validation import parse_arguments
 from agent.tools.executor import ToolExecutor
+from data_persistence.static_resources import resource
 
 
 class AgentRunner:
@@ -42,7 +43,7 @@ class AgentRunner:
                    and not tool["function"]["name"].startswith("wiki_")]
         allowed = {tool["function"]["name"] for tool in schemas}
         schemas += CONTROL_TOOLS
-        base = [{"role": "system", "content": AGENT_INSTRUCTION}, *(history or []),
+        base = [{"role": "system", "content": resource('prompt.thinking.agent',AGENT_INSTRUCTION)}, *(history or []),
                 {"role": "user", "content": query_plan.original_query}]
         # Scope is trusted server data; never interpolate credentials into prompts.
         scope = {"filters": query_plan.filters, "required_source_types": list(required_sources),
@@ -152,7 +153,7 @@ class AgentRunner:
                                 "instruction": "Use the available tools before answering, clarify, or abstain."}
                     continue
 
-                system = ANSWER_INSTRUCTION + ("\n" + GROUNDING_INSTRUCTION if selected else
+                system = resource('prompt.thinking.answer',ANSWER_INSTRUCTION) + ("\n" + GROUNDING_INSTRUCTION if selected else
                     "\nNo document sources are enabled. Answer without invented document citations.")
                 answer_messages = [{"role": "system", "content": system}, *(history or []),
                     {"role": "user", "content": "Original question:\n" + query_plan.original_query +

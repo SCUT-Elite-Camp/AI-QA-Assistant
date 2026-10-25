@@ -501,6 +501,15 @@ export const userDepartmentsRelations = relations(userDepartments, ({ one }) => 
   })
 }))
 
+export const applicationResources = sqliteTable('application_resources', {
+  name: text('name').primaryKey(),
+  kind: text('kind', { enum: ['prompt','dictionary','labels','constants'] }).notNull(),
+  version: integer('version').notNull(),
+  contentHash: text('content_hash').notNull(),
+  payloadJson: text('payload_json').notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+}, table=>[check('application_resource_version_positive',sql`${table.version}>0`)])
+
 export const filePermissionsRelations = relations(filePermissions, ({ one }) => ({
   file: one(files, {
     fields: [filePermissions.fileId],

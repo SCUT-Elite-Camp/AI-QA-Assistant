@@ -38,6 +38,8 @@ STAGE_PROGRESS = {"created": 2, "planning": 10, "awaiting_approval": 15, "ready"
     "repair_report": 82, "coordinator_check": 94, "publish_report": 98, "completed": 100}
 
 _SAFE_ERROR_MESSAGES = {
+    "research_cost_window_exceeded": "Research reached the shared model spending window. No unreviewed report was released; starting another job will not reset this allowance.",
+    "research_completion_budget_exceeded": "Research reached its approved completion budget. Verified work is retained; no unreviewed report was released.",
     "ResearchReviewRejected": "Research could not produce an independently approved report. See exploration and review details; no final report was released.",
     "ResearchTeamProtocolError": "A research agent could not return a valid, evidence-bound result.",
     "ResearchTokenBudgetExceeded": "Research stopped at its approved model token budget. No unreviewed report was released.",
@@ -60,7 +62,7 @@ class ResearchProgressService:
 
     def team_summary(self, research_id):
         job = self.repository.get_job(research_id)
-        if job.plan_version is None or self.repository.get_plan(research_id, job.plan_version).execution_mode != "coordinator":
+        if job.plan_version is None or self.repository.get_plan(research_id, job.plan_version).execution_mode not in {"coordinator", "discovery"}:
             return None
         reviews = self.repository.list_team_entities("report_review", research_id)
         statuses = {r.draft_id: r.status for r in reviews}
@@ -77,7 +79,10 @@ class ResearchProgressService:
                         "author_agent_id": d.author_agent_id, "review_status": statuses.get(d.draft_id, "not_reviewed")}
                        for d in self.repository.list_team_entities("report_draft", research_id)],
             "reviews": [r.model_dump(mode="json") for r in reviews],
-            "completion_tokens_used": self.repository.model_tokens_used(research_id)}
+            "completion_tokens_used": self.repository.model_tokens_used(research_id),
+            "model_usage": self.repository.model_usage_summary(research_id),
+            "agent_meters": self.repository.agent_meter_summary(research_id),
+            "exploration_decisions": [d.model_dump(mode="json") for d in self.repository.list_team_entities('exploration_decision', research_id)]}
 
     def get_progress(self, research_id: str) -> ResearchProgress:
         job = self.repository.get_job(research_id)
@@ -91,7 +96,7 @@ class ResearchProgressService:
         current_stage = self._current_stage(job, events)
         evidence = self.repository.list_evidence(research_id)
         metrics = self._metrics(job, events, evidence)
-        if job.plan_version and self.repository.get_plan(research_id, job.plan_version).execution_mode == "coordinator":
+        if job.plan_version and self.repository.get_plan(research_id, job.plan_version).execution_mode in {"coordinator", "discovery"}:
             actions = sum(s.action in {"read", "search"} for s in self.repository.list_team_entities("agent_step", research_id))
             metrics = metrics.model_copy(update={"actions_used": actions, "tool_calls": actions})
         return ResearchProgress(
@@ -104,7 +109,8 @@ class ResearchProgressService:
             task_completed=completed,
             evidence_count=len(evidence),
             claim_count=self.repository.count_entities("claim", research_id),
-            finding_count=self.repository.count_entities("finding", research_id),
+            finding_count=(sum(len(c.claims) for c in self.repository.list_team_entities('chapter_package', research_id))
+                           or self.repository.count_entities("finding", research_id)),
             started_at=job.created_at,
             updated_at=job.updated_at,
             stages=self._stage_progress(job, current_stage, events),

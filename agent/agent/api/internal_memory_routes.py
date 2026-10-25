@@ -36,6 +36,7 @@ from agent.schemas.chat import (
 )
 from agent.memory.compaction_planner import CompactionPlanner
 from agent.streaming.sse import build_sse_event, chat_response_events
+from agent.api.model_actor import request_model_actor
 
 
 class PrivateMemoryRoute(APIRoute):
@@ -49,7 +50,7 @@ class PrivateMemoryRoute(APIRoute):
         return validated_handler
 
 
-router = APIRouter(route_class=PrivateMemoryRoute, dependencies=[Depends(verify_agent_key)])
+router = APIRouter(route_class=PrivateMemoryRoute, dependencies=[Depends(verify_agent_key),Depends(request_model_actor)])
 
 
 def require_agent_internal_token(

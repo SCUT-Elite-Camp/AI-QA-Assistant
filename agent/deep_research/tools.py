@@ -402,7 +402,9 @@ class EnterpriseResearchToolAdapter(LocalResearchToolAdapter):
     def search(self, query: str, context: ToolCallContext, **kwargs) -> list[SearchHit]:
         # The request's persisted mode governs both keyword/semantic worker calls.
         kwargs["mode"] = context.retrieval_mode
-        hits = super().search(query, context, **kwargs)
+        from data_persistence.content_cache import actor_scope
+        with actor_scope(context.user_id):
+            hits = super().search(query, context, **kwargs)
         self._allowed(context)  # A revocation during a slow retrieval also blocks its output.
         return [SearchHit(
             doc_id=hit.doc_id, locator_hint=hit.locator_hint,

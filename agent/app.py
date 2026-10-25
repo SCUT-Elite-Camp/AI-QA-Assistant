@@ -81,11 +81,23 @@ async def lifespan(app: FastAPI):
     )
     app.state.research_runtime_service = research_runtime
     research_stop_event = asyncio.Event()
-    research_dispatcher_task = asyncio.create_task(
-        _run_research_dispatcher(research_runtime, research_stop_event)
-    )
+    from data_persistence.runtime import enabled as multi_instance_enabled
+    if multi_instance_enabled():
+        from data_persistence.runtime import RuntimeRepository, redis_client
+        if settings.RESEARCH_DEVELOPMENT_MODE:
+            raise RuntimeError('multi_instance_disallows_research_development_mode')
+        with RuntimeRepository().transaction() as connection:
+            if not connection.execute('SELECT version FROM runtime_schema_versions WHERE version=1').fetchone():
+                raise RuntimeError('shared_runtime_migration_required')
+        for kind in ('session','quota','events'):
+            redis_client(kind).ping()
+        research_dispatcher_task = None
+    else:
+        research_dispatcher_task = asyncio.create_task(
+            _run_research_dispatcher(research_runtime, research_stop_event)
+        )
     app.state.research_dispatcher_task = research_dispatcher_task
-    logger.info("Durable Deep Research dispatcher initialized")
+    logger.info("Deep Research scheduling mode=%s", 'shared_workers' if multi_instance_enabled() else 'local_dispatcher')
 
     if private_files_app is not None:
         async with private_files_app.router.lifespan_context(private_files_app):
@@ -94,7 +106,8 @@ async def lifespan(app: FastAPI):
         yield
 
     research_stop_event.set()
-    await research_dispatcher_task
+    if research_dispatcher_task is not None:
+        await research_dispatcher_task
     research_runtime.close()
     if not warmup_task.done():
         warmup_task.cancel()

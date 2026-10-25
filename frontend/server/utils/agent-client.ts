@@ -10,6 +10,7 @@
  */
 
 import { getAgentBaseUrl } from './agentConfig'
+import { runtimeExecution } from './runtimeExecution'
 
 function agentHeaders(extra?: Record<string, string>): Record<string, string> {
   return {
@@ -28,6 +29,12 @@ export function agentFetch(path: string, init?: RequestInit): Promise<Response> 
   if (init?.headers) {
     const extra = new Headers(init.headers)
     extra.forEach((value, key) => headers.set(key, value))
+  }
+  const execution=runtimeExecution.getStore()
+  if(execution) {
+    headers.set('X-Execution-ID',execution.runId)
+    headers.set('X-Execution-Fence',String(execution.fence))
+    headers.set('X-Execution-Token',execution.token)
   }
   return fetch(`${getAgentBaseUrl()}${path}`, { ...init, headers })
 }

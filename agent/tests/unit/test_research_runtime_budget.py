@@ -13,7 +13,7 @@ class _Repository:
             updated_at=datetime.now(timezone.utc) - timedelta(seconds=elapsed_seconds),
         )
         self.plan = SimpleNamespace(
-            execution_mode="coordinator", budget=SimpleNamespace(max_runtime_seconds=budget_seconds)
+            execution_mode="discovery", budget=SimpleNamespace(max_runtime_seconds=budget_seconds)
         )
 
     def get_job(self, research_id: str):

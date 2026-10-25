@@ -16,7 +16,7 @@ describe('Memory feature flags', () => {
       persistentMemoryEnabled: false,})
   })
 
-  it('enables only authenticated persistent Memory and rejects cache configuration', () => {
+  it('enables only authenticated persistent Memory and validates explicit cache configuration', () => {
     const environment = {
       PERSISTENT_MEMORY_ENABLED: 'true',}
     expect(getMemoryFeatureFlags(environment)).toEqual({
@@ -28,7 +28,8 @@ describe('Memory feature flags', () => {
     expect(() => getMemoryFeatureFlags({ MEMORY_CACHE_ENABLED: 'on' }))
       .toThrow(MemoryFeatureConfigurationError)
     expect(() => getMemoryFeatureFlags({ MEMORY_CACHE_ENABLED: 'on' }))
-      .toThrow('memory_cache_not_supported')
+      .toThrow('memory_cache_configuration_invalid')
+    expect(getMemoryFeatureFlags({MEMORY_CACHE_ENABLED:'true',REDIS_CACHE_URL:'redis://localhost:6379',CACHE_SIGNING_KEY:'test-signing-key-32-characters-long'})).toEqual({persistentMemoryEnabled:false})
   })
 
   it('keeps Memory metric and log payloads finite and content-free', () => {

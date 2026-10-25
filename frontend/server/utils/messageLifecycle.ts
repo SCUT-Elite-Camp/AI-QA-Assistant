@@ -1,6 +1,8 @@
 import { and, asc, eq, inArray, sql, tables, useDrizzle } from './drizzle'
+import { assertRuntimeWrite } from './runtimeExecution'
+import { executeSharedSql } from './drizzle'
 
-type Database = NonNullable<ReturnType<typeof useDrizzle>>
+type Database = Pick<ReturnType<typeof useDrizzle>, 'select'|'insert'|'update'|'delete'|'query'|'transaction'>
 type MessageRole = 'user' | 'assistant' | 'system'
 const MAX_DATABASE_LOCK_RETRIES = 6
 const pendingChatWrites = new Map<string, Promise<void>>()
@@ -230,6 +232,8 @@ export async function persistCurrentUserMessage(
 async function appendMessageWithRetries(db: Database, input: AppendMessageInput) {
   try {
     return await withDatabaseLockRetry(() => db.transaction(async (tx) => {
+        if (process.env.DATABASE_URL) await executeSharedSql(tx,sql`SELECT id FROM chats WHERE id=${input.chatId} FOR UPDATE`)
+        await assertRuntimeWrite(tx)
         const existing = await findExistingMessage(tx, input)
         if (existing) {
           const currentRevision = await getChatRevision(tx, input.chatId)
@@ -301,6 +305,8 @@ export interface TruncateHistoryInput {
  */
 export async function truncateHistory(db: Database, input: TruncateHistoryInput) {
   return withChatWriteLock(input.chatId, () => withDatabaseLockRetry(() => db.transaction(async (tx) => {
+      if (process.env.DATABASE_URL) await executeSharedSql(tx,sql`SELECT id FROM chats WHERE id=${input.chatId} FOR UPDATE`)
+      await assertRuntimeWrite(tx)
       const messages = await tx.select({
         id: tables.messages.id,
         role: tables.messages.role,

@@ -208,6 +208,6 @@ def test_persistent_memory_settings_default_to_disabled(monkeypatch: pytest.Monk
     assert Settings().AGENT_INTERNAL_TOKEN == "test-token"
 
 
-def test_memory_cache_is_rejected_without_exposing_configuration() -> None:
-    with pytest.raises(ValidationError, match="memory_cache_not_supported"):
+def test_memory_cache_requires_server_configuration() -> None:
+    with pytest.raises(ValidationError, match="content_cache_configuration_invalid"):
         Settings(MEMORY_CACHE_ENABLED=True)

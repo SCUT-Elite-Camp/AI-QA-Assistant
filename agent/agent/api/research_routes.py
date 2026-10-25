@@ -34,6 +34,7 @@ from agent.schemas.research import (
 )
 from agent.config.settings import settings
 from agent.auth import verify_agent_key
+from agent.api.model_actor import request_model_actor
 
 
 def get_research_actor(
@@ -47,7 +48,7 @@ def get_research_actor(
 
 router = APIRouter(
     prefix="/research", tags=["research"],
-    dependencies=[Depends(verify_agent_key), Depends(get_research_actor)],
+    dependencies=[Depends(verify_agent_key), Depends(get_research_actor), Depends(request_model_actor)],
 )
 
 
@@ -84,6 +85,9 @@ class ResearchEvaluationTrace(BaseModel):
     agent_steps: list[dict] = Field(default_factory=list)
     drafts: list[dict] = Field(default_factory=list)
     reviews: list[dict] = Field(default_factory=list)
+    chapters: list[dict] = Field(default_factory=list)
+    exploration_decisions: list[dict] = Field(default_factory=list)
+    agent_meters: list[dict] = Field(default_factory=list)
 
 
 
@@ -176,6 +180,8 @@ def get_authorized_research_job(
 def _raise_http_error(exc: Exception) -> None:
     if isinstance(exc, HTTPException):
         raise exc
+    if getattr(getattr(exc,'diag',None),'message_primary',None) in {'rate_limit_exceeded','task_queue_full','user_queue_full'}:
+        raise HTTPException(status_code=429,detail={'code':exc.diag.message_primary},headers={'Retry-After':'5'}) from None
     if isinstance(exc, ResearchAccessError):
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code}) from exc
     if isinstance(exc, ResearchNotFoundError):
@@ -404,6 +410,9 @@ def get_research_evaluation_trace(
             agent_steps=[item.model_dump(mode="json") for item in repository.list_team_entities("agent_step", research_id)],
             drafts=[item.model_dump(mode="json") for item in repository.list_team_entities("report_draft", research_id)],
             reviews=[item.model_dump(mode="json") for item in repository.list_team_entities("report_review", research_id)],
+            chapters=[item.model_dump(mode="json") for item in repository.list_team_entities('chapter_package', research_id)],
+            exploration_decisions=[item.model_dump(mode="json") for item in repository.list_team_entities('exploration_decision', research_id)],
+            agent_meters=repository.agent_meter_summary(research_id),
         )
     except Exception as exc:
         _raise_http_error(exc)

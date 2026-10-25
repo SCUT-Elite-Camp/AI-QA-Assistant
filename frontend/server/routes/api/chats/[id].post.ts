@@ -3,7 +3,9 @@ import { createHmac } from 'node:crypto'
 import { z } from 'zod'
 import { useDrizzle, tables, eq, and, inArray } from '../../../utils/drizzle'
 import { defineHandler, HTTPError } from 'nitro'
-import { getValidatedRouterParams, readValidatedBody } from 'nitro/h3'
+import { getValidatedRouterParams, readValidatedBody, type HTTPEvent } from 'nitro/h3'
+import { multiInstanceEnabled } from '../../../utils/sharedRuntime'
+import { assertRuntimeWrite,emitRuntimeStage } from '../../../utils/runtimeExecution'
 import { logMemoryEvent } from '../../../utils/logger'
 import { agentFetch } from '../../../utils/agent-client'
 import { ChatAnswerFailure, classifyAgentFailure, classifyModelFailure, publicChatFailure } from '../../../utils/chatFailure'
@@ -41,7 +43,7 @@ const uiMessageSchema = z.object({
   role: z.enum(['user', 'assistant', 'system'])
 }).passthrough()
 
-export default defineHandler(async (event) => {
+export async function prepareChatTurn(event: HTTPEvent) {
   requireCsrf(event)
   const { id } = await getValidatedRouterParams(event, z.object({ id: z.string().min(1) }).parse)
   const { actor, chat } = await requireOwnedChat(event, id, 'editor')
@@ -73,6 +75,12 @@ export default defineHandler(async (event) => {
       exploration_mode: chatExplorationMode(metadata, last.parts),
     } },
   ], attachments, new Set(selection.acceptedNeedsReviewIds))
+  return { actor, chat, body, last, query, metadata, selection, db, attachments, safeParts }
+}
+
+export async function executeChatTurn(event: HTTPEvent) {
+  const { actor, chat, last, query, metadata, selection, db, attachments, safeParts } = await prepareChatTurn(event)
+  await emitRuntimeStage('preparing')
   const current = await persistCurrentUserMessage(db, { chatId: chat.id, id: last.id, parts: safeParts })
   const handoff = createCurrentMessageHandoff(actor.userId, current)
   const existing = await db.query.messages.findFirst({ where: and(eq(tables.messages.chatId, chat.id), eq(tables.messages.requestId, current.id), eq(tables.messages.role, 'assistant')) })
@@ -80,8 +88,9 @@ export default defineHandler(async (event) => {
   const controller = new AbortController()
   let timedOut = false
   const timeout = setTimeout(() => { timedOut = true; controller.abort() }, 180000)
-  event.runtime?.node?.res?.on('close', () => {
-    if (!event.runtime?.node?.res?.writableEnded) controller.abort()
+  const nodeResponse=(event as HTTPEvent & { runtime?: { node?: { res?: import('node:http').ServerResponse } } }).runtime?.node?.res
+  nodeResponse?.on('close', () => {
+    if (!nodeResponse.writableEnded) controller.abort()
     clearTimeout(timeout)
   })
   const state = createAssistantStreamState()
@@ -166,6 +175,7 @@ export default defineHandler(async (event) => {
           })
           if (!response.ok || !response.body) throw new Error('agent_unavailable')
           guardPhase = 'agent_stream'
+          await emitRuntimeStage('generating')
           const reader = response.body.getReader()
           const decoder = new TextDecoder()
           let buffer = ''
@@ -261,6 +271,7 @@ export default defineHandler(async (event) => {
         }
         if (!existing) {
           guardPhase = 'durable_write'
+          await emitRuntimeStage('persisting')
           savedAssistant = await appendMessage(db, { id: assistantId, chatId: chat.id, role: 'assistant',
             requestId: current.id, parts: [
               { type: 'text', text: state.assistantContent },
@@ -271,6 +282,7 @@ export default defineHandler(async (event) => {
         }
         // Release only a durable response whose sources still pass after the write.
         guardPhase = 'release_check'
+        await emitRuntimeStage('verifying')
         await assertSourceDependencies(actor.userId, provenance.dependencies)
         await requireOwnedChat(event, chat.id, 'editor')
         if (!responseStarted) writer.write({ type: 'start', messageId: existing?.id || savedAssistant?.id || assistantId })
@@ -318,6 +330,7 @@ export default defineHandler(async (event) => {
       await assertSourceDependencies(actor.userId, provenance.dependencies)
       const assistant = savedAssistant
       if (!assistant) return
+      await assertRuntimeWrite(db)
       if (chatTitle && handoff.currentSequence === 1) await db.update(tables.chats).set({ title: chatTitle, evidenceProvenance: provenance }).where(eq(tables.chats.id, chat.id))
       // Topic source pools are a view of successfully saved evidence, never
       // side effects of unverified intermediate retrieval frames.
@@ -341,4 +354,12 @@ export default defineHandler(async (event) => {
     },
   })
   return createUIMessageStreamResponse({ stream })
+}
+
+export default defineHandler(async event => {
+  if (multiInstanceEnabled()) {
+    const { submitChatRun } = await import('../../../utils/runtimeChat')
+    return Response.json(await submitChatRun(event), { status: 202 })
+  }
+  return executeChatTurn(event)
 })

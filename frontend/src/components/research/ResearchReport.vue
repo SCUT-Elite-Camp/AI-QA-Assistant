@@ -8,6 +8,7 @@ import ModalDocumentViewer from '../chat/ModalDocumentViewer.vue'
 import type { ChunkCitation } from '../chat/tool/Sources.vue'
 import { formatResearchCitations } from '../../utils/researchMarkdown'
 import { researchSourceHref } from '../../utils/research'
+import { researchClaimAnnotations } from '../../utils/researchClaims'
 
 const props = defineProps<{ job: ResearchJob, report: ResearchReport, plan?: ResearchPlan | null, progress?: ResearchProgress | null, events?: ResearchEvent[] }>()
 const emit = defineEmits<{ restart: [], askSelectedText: [text: string], regenerate: [] }>()
@@ -17,9 +18,26 @@ const selectedSource = ref<ChunkCitation | null>(null)
 const selectedText = ref('')
 const selectionPosition = ref<{ x: number, y: number } | null>(null)
 const latestRecovery = computed(() => [...(props.events ?? [])].reverse().find(event => event.event_type === 'job_recovered'))
-const reportMarkdown = computed(() => formatResearchCitations(props.report.markdown
+const reportMarkdown = computed(() => props.report.atomic_claims?.length
+  ? formatResearchCitations(props.report.markdown)
+  : formatResearchCitations(props.report.markdown
   .replace(/^#\s+[^\n]+\n+/, '')
   .replace(/\n##\s+来源\s*\n[\s\S]*$/u, '')))
+const claimAnnotations = computed(() => {
+  try { return researchClaimAnnotations(props.report) } catch { return [] }
+})
+const selectedClaims = ref<string[]>([])
+const claimOpen = ref(false)
+provide('openAnswerClaim', (ids: string) => {
+  selectedClaims.value = ids.split(',')
+  claimOpen.value = true
+})
+const activeClaims = computed(() => (props.report.atomic_claims ?? []).filter(c => selectedClaims.value.includes(c.claim_id)))
+function openClaimSource(evidenceId: string, quote: string) {
+  const citation = props.report.citations.find(c => c.evidence_ids.includes(evidenceId))
+  const source = citation && citationMap.value.get(citation.number)
+  if (source) { selectedSource.value = { ...source, anchor_excerpt: quote }; claimOpen.value = false; sourceOpen.value = true }
+}
 const sourceCitations = computed<ChunkCitation[]>(() => props.report.citations.map(citation => ({
     index: citation.number,
     doc_id: citation.doc_id,
@@ -72,6 +90,22 @@ function askSelectedText() {
 <template>
   <div class="space-y-6">
     <ModalDocumentViewer v-model:open="sourceOpen" :doc="selectedSource" :research-id="job.research_id" />
+    <UModal v-model:open="claimOpen" title="Research claims and supporting evidence" description="Atomic statements, conditions and exact source passages.">
+      <template #body>
+        <div class="space-y-6">
+          <section v-for="claim in activeClaims" :key="claim.claim_id" class="space-y-3">
+            <p class="text-xs font-semibold">{{ claim.kind === 'direct' ? 'Direct evidence · reviewed' : claim.kind === 'inference' ? 'Inference · reviewed' : 'Unconfirmed within examined scope' }}</p>
+            <p class="font-semibold">{{ claim.statement }}</p>
+            <p v-if="claim.conditions" class="text-sm">Conditions: {{ claim.conditions }}</p>
+            <p v-if="claim.reasoning_basis" class="text-sm">Basis: {{ claim.reasoning_basis }}</p>
+            <div v-for="(support, index) in claim.supports" :key="index" class="space-y-2">
+              <blockquote class="border-l-2 border-primary pl-3 text-sm whitespace-pre-wrap">{{ support.quote }}</blockquote>
+              <UButton variant="link" label="Open exact source passage" @click="openClaimSource(support.evidence_id, support.quote)" />
+            </div>
+          </section>
+        </div>
+      </template>
+    </UModal>
     <p class="max-w-[72ch] text-base leading-7 text-highlighted">
       Research is complete. The findings below include verified evidence and source citations<span v-if="report.conflicts?.length">; source conflicts require your review</span><span v-else-if="report.result_status !== 'complete'">; some findings need confirmation or did not pass quality checks. Review the limitations</span>.
     </p>
@@ -83,6 +117,8 @@ function askSelectedText() {
       <ChatComark
         :markdown="reportMarkdown"
         :streaming="false"
+        :answer-source="report.markdown"
+        :answer-claims="claimAnnotations"
       />
     </article>
 
