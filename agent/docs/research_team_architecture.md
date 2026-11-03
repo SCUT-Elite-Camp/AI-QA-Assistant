@@ -61,6 +61,17 @@ remains fallible: enumerating blocks is an audit contract, not proof of semantic
 correctness. The product Reviewer is distinct from offline MiniCheck evaluation
 and does not authorize an external evaluation judge.
 
+Parsing/truncation and verdict-schema failures receive one shared protocol
+correction against the same immutable draft, without consuming a content-repair
+round. The attempt count survives restart. After two invalid attempts the job
+fails with `research_review_protocol_invalid`. Trace steps retain `invalid_verdict`
+(with a null verdict for parse failures) and successful raw `audit_verdict` data.
+Issue block IDs are checked before schema coercion; booleans, strings and
+out-of-range IDs are rejected. Issue Evidence IDs must come from that audit's
+actual original reads, not arbitrary evidence saved by another role. Each
+Markdown table data row requires its own citation marker; one cited row does not
+cover its neighbors.
+
 `ReportDraft`, `ReportReview`, `CoordinatorApproval`, `AgentStep` and `AgentResult`
 are persisted separately. Review records bind the immutable draft ID, revision
 and report hash. A failed draft remains `not_passed` in the UI. Each repair
@@ -98,8 +109,16 @@ records, with only the latest per agent shown in progress. Exact quoted referenc
 are retained and unquoted extras pruned; semantic support still requires Reviewer
 approval. Default report/control reasoning remains enabled through global settings.
 
+Repair JSON failures remain charged model decisions within the approved agent
+iteration cap, ending in `research_repair_protocol_invalid` on exhaustion.
+Restart restores saved search locators as observations, never evidence. A saved
+finish decision is replayed and revalidated against the reviewed draft without
+another model call; it still requires a fresh review of the repaired revision.
+
 SQLite reservations are made before model/tool calls and token charges survive
-restart. Unknown transport usage stays reserved. The runtime propagates
+restart. Token and tool reservations use `BEGIN IMMEDIATE` to serialize their
+read/check/insert transaction across independent database connections. Unknown
+transport usage stays reserved. The runtime propagates
 ContextVars into explorer and nested tool pools. Dependency scheduling, results,
 drafts, reviews, decisions and approvals are durable; replay reuses completed
 entities, but interrupted calls may be retried and charged again. A restart does

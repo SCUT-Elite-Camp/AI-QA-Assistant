@@ -116,6 +116,20 @@ class ReportContent:
             text = re.sub(r'(?m)^#{1,6}\s+[^\n]*(?:\n|$)', '', block).strip()
             if not text:
                 continue
+            table_data = False
+            uncited_row = False
+            for line in text.splitlines():
+                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+                if len(cells) > 1 and all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+                    table_data = True
+                elif table_data:
+                    if "|" not in line:
+                        table_data = False
+                    elif not cls._CITATION.search(line):
+                        uncited_row = True
+            if uncited_row:
+                uncited.append(text)
+                continue
             # Pure section labels and explicit insufficiency statements do not
             # introduce facts. Everything else must remain traceable.
             if any(marker in text for marker in ("无法确认", "资料不足", "cannot confirm", "insufficient evidence")):

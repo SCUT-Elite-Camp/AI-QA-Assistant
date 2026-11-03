@@ -22,6 +22,11 @@ from .team_contracts import (
 from .tools import ToolCallContext, LocalToolError, ManifestAccessError
 
 
+JSON_PROTOCOL_ERRORS = frozenset({
+    "research_role_output_truncated", "research_role_json_invalid", "research_role_json_required",
+})
+
+
 class ResearchReviewRejected(RuntimeError):
     pass
 
@@ -51,6 +56,8 @@ class ResearchRoleModel:
                    "Return valid json only. Never change identity, approved scope or budgets."},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
         if role in {"reviewer", "coordinator"} and not settings.RESEARCH_CONTROL_THINKING:
+            payload["enable_thinking"] = False
+        if data.get("json_protocol_recovery") is True:
             payload["enable_thinking"] = False
         if role in {"reviewer", "coordinator"} or data.get("budget", {}).get("must_finish"):
             payload["_research_finalize"] = True
@@ -137,6 +144,21 @@ class ResearchTeamCoordinator:
     def _items(self, kind, research_id):
         items = self.repository.list_team_entities(kind, research_id)
         return list({r.agent_id: r for r in items}.values()) if kind == "agent_result" else items
+
+    def _restored_observations(self, research_id, task_id, agent_id):
+        # Search hits stay observations on restart; their exact locators must
+        # not disappear or be promoted to evidence. Reads remain in citations.
+        rows = self.repository.list_observations(research_id, task_id)[-5:]
+        observations = ([{"candidates_not_evidence": [{"doc_id": r.doc_id,
+            "locator": r.locator_hint, "snippet": r.snippet[:1500]} for r in rows]}] if rows else [])
+        for step in self._items("agent_step", research_id):
+            if step.agent_id != agent_id:
+                continue
+            if step.action in {"invalid_edits", "tool_error"}:
+                observations.append({"protocol_error": step.detail})
+            elif step.action == "decision" and "protocol_error" in step.detail:
+                observations.append({"protocol_error": step.detail["protocol_error"]})
+        return observations
 
     def _json(self, context, role, instructions, data):
         self.guard(context)
@@ -513,7 +535,7 @@ class ResearchTeamCoordinator:
         blocks = ResearchModelClient._editable_blocks(draft.report.markdown)
         earlier_reviews = [r for r in self._items("report_review", research_id) if r.revision < draft.revision]
         prior_review = earlier_reviews[-1] if earlier_reviews else None
-        verdict = self._json(context, "reviewer",
+        instructions = (
             "Independently review the complete exact report revision, including headings, using freshly read originals. Check every factual block, "
             "citation support, requested plan criteria, dates, numeric roles, missing aspects and unjustified inferences. "
             "Judge semantic meaning, not literal terminology: a supported paraphrase need not be defined as a "
@@ -532,29 +554,53 @@ class ResearchTeamCoordinator:
             "Identify all material defects in this pass, including the objective's word limit; do not defer known "
             "defects to a later revision. Judge coverage against the requested concise scope, without adding "
             "unrequested requirements. A negative claim that information is absent must match the originals. "
-            "Do not rewrite the report or explore beyond cited source reads.",
-            {"agent_id": agent_id, "draft_id": draft.draft_id, "report_hash": draft.report_hash,
+            "Use only integer block IDs and Evidence IDs from fresh_originals in issue bindings. "
+            "Do not rewrite the report or explore beyond cited source reads.")
+        data = {"agent_id": agent_id, "draft_id": draft.draft_id, "report_hash": draft.report_hash,
              "objective": context.plan.objective, "criteria": [c.model_dump() for t in context.tasks for c in t.acceptance_criteria],
              "prior_review": prior_review.model_dump(mode="json") if prior_review else None,
              "report_markdown": draft.report.markdown,
-             "report_blocks": blocks, "fresh_originals": sources})
-        issues = [ReviewIssue.model_validate(i) for i in verdict.get("issues", [])]
-        checked_numbers = verdict.get("checked_citation_numbers", [])
-        checked_blocks = verdict.get("checked_block_ids", [])
-        if (not isinstance(checked_numbers, list) or not isinstance(checked_blocks, list)
-                or any(type(n) is not int or n not in citations for n in checked_numbers)
-                or any(type(n) is not int or not 0 <= n < len(blocks) for n in checked_blocks)
-                or any(any(not 0 <= n < len(blocks) for n in issue.block_ids) for issue in issues)):
-            raise ResearchTeamProtocolError("invalid_review_targets")
+             "report_blocks": blocks, "fresh_originals": sources}
+        invalid = [s for s in self._items("agent_step", research_id)
+                   if s.action == "invalid_verdict" and s.detail.get("draft_id") == draft.draft_id]
+        if len(invalid) >= 2:
+            raise ResearchTeamProtocolError("research_review_protocol_invalid")
+        if invalid:
+            data["protocol_error"] = {"code": invalid[-1].detail["error_code"]}
+        for attempt in range(len(invalid), 2):
+            # Parsing and schema correction share one durable limit on the
+            # same immutable draft; they never spend a content-repair round.
+            verdict = None
+            try:
+                verdict = self._json(context, "reviewer", instructions,
+                    {**data, "json_protocol_recovery": attempt > 0})
+                issues = self._validate_review_verdict(verdict, cited, citations, blocks,
+                    {s["original"]["evidence_id"] for s in sources})
+            except (ValueError, TypeError, AttributeError, ResearchTeamProtocolError) as exc:
+                if verdict is None and (not isinstance(exc, ResearchTeamProtocolError)
+                                        or research_error_code(exc) not in JSON_PROTOCOL_ERRORS):
+                    raise
+                code = research_error_code(exc)
+                self._save("agent_step", stable_id("audit-invalid", draft.draft_id, attempt), AgentStep(
+                    step_id=stable_id("audit-invalid", draft.draft_id, attempt), research_id=research_id,
+                    agent_id=agent_id, role="reviewer", action="invalid_verdict",
+                    detail={"draft_id": draft.draft_id, "report_hash": draft.report_hash,
+                            "attempt": attempt + 1, "verdict": verdict, "error_code": code}))
+                if attempt:
+                    raise ResearchTeamProtocolError("research_review_protocol_invalid") from exc
+                data = {**data, "protocol_error": {"code": code,
+                    "hint": "Return one complete JSON verdict. Check every block and used citation; "
+                            "use integer block IDs and only freshly read Evidence IDs in issue bindings. "
+                            "Return passed iff issues is empty; otherwise list the unresolved defects."}}
+                continue
+            break
+        self._save("agent_step", stable_id("audit-valid", draft.draft_id), AgentStep(
+            step_id=stable_id("audit-valid", draft.draft_id), research_id=research_id,
+            agent_id=agent_id, role="reviewer", action="audit_verdict",
+            detail={"draft_id": draft.draft_id, "report_hash": draft.report_hash, "verdict": verdict}))
         for index, problem in enumerate(self._structure(draft, context.plan.report_spec.language)):
             issues.append(ReviewIssue(issue_id=f"structure-{index}", kind="structure", description=problem,
                 suggestion="Correct the report structure/citations without adding unsupported facts.", block_ids=list(range(len(blocks)))))
-        factual = {b["block_id"] for b in blocks if b["text"].strip()}
-        if verdict.get("status") == "passed" and (set(verdict.get("checked_citation_numbers", [])) != cited
-                or not factual.issubset(set(verdict.get("checked_block_ids", [])))):
-            raise ResearchTeamProtocolError("review_check_coverage_incomplete")
-        if verdict.get("status") not in {"passed", "not_passed"} or (verdict.get("status") == "not_passed" and not issues):
-            raise ResearchTeamProtocolError("invalid_review_verdict")
         review = ReportReview(review_id=stable_id("review", draft.draft_id), research_id=research_id,
             draft_id=draft.draft_id, revision=draft.revision, report_hash=draft.report_hash,
             reviewer_agent_id=agent_id, status="not_passed" if issues else "passed", issues=issues,
@@ -566,6 +612,31 @@ class ResearchTeamCoordinator:
             payload={"revision": draft.revision, "status": review.status, "reviewer_agent_id": agent_id})
         return saved
 
+    @staticmethod
+    def _validate_review_verdict(verdict, cited, citations, blocks, read_evidence_ids):
+        if not isinstance(verdict.get("issues"), list):
+            raise ResearchTeamProtocolError("research_review_issues_required")
+        for issue in verdict["issues"]:
+            if (not isinstance(issue, dict) or not isinstance(issue.get("block_ids"), list)
+                    or any(type(i) is not int for i in issue["block_ids"])
+                    or not isinstance(issue.get("evidence_ids", []), list)
+                    or any(not isinstance(e, str) or e not in read_evidence_ids for e in issue.get("evidence_ids", []))):
+                raise ResearchTeamProtocolError("research_review_invalid_bindings")
+        issues = [ReviewIssue.model_validate(i) for i in verdict["issues"]]
+        checked_numbers = verdict.get("checked_citation_numbers", [])
+        checked_blocks = verdict.get("checked_block_ids", [])
+        if (not isinstance(checked_numbers, list) or not isinstance(checked_blocks, list)
+                or any(type(n) is not int or n not in citations for n in checked_numbers)
+                or any(type(n) is not int or not 0 <= n < len(blocks) for n in checked_blocks)
+                or any(not issue.block_ids or any(not 0 <= n < len(blocks) for n in issue.block_ids) for issue in issues)):
+            raise ResearchTeamProtocolError("invalid_review_targets")
+        factual = {b["block_id"] for b in blocks if b["text"].strip()}
+        if set(checked_numbers) != cited or not factual.issubset(set(checked_blocks)):
+            raise ResearchTeamProtocolError("review_check_coverage_incomplete")
+        if verdict.get("status") not in {"passed", "not_passed"} or (verdict["status"] == "passed") != (not issues):
+            raise ResearchTeamProtocolError("invalid_review_verdict")
+        return issues
+
     def repair(self, research_id):
         context = self.context(research_id)
         draft = self.latest_draft(research_id)
@@ -575,11 +646,15 @@ class ResearchTeamCoordinator:
         revision = draft.revision + 1
         agent_id = stable_id("repair", research_id, revision)
         scope = [d.doc_id for d in context.manifest.documents]
-        observations = []
+        observations = self._restored_observations(research_id, agent_id, agent_id)
         previous = [s for s in self._items("agent_step", research_id) if s.agent_id == agent_id and s.action == "decision"]
-        for iteration in range(len(previous), context.plan.budget.max_agent_iterations):
+        replay = previous[-1] if previous and previous[-1].detail.get("action") == "finish" else None
+        start = len(previous) - (1 if replay else 0)
+        json_recovery = any(s.detail.get("protocol_error", {}).get("code") in JSON_PROTOCOL_ERRORS for s in previous)
+        for iteration in range(start, context.plan.budget.max_agent_iterations):
             budget = self._agent_budget(context, "repair", iteration, agent_id, 8)
-            decision = self._json(context, "repair",
+            try:
+                decision = replay.detail if replay and iteration == start else self._json(context, "repair",
                 "You are a NEW repair agent with a separate context. Fix only reviewer-identified defects. "
                 "You may search/read within the approved file scope to obtain missing evidence. "
                 "Return one action: {\"action\":\"search\",\"query\":string}, "
@@ -598,7 +673,22 @@ class ResearchTeamCoordinator:
                  "issues": [i.model_dump() for i in review.issues],
                  "report_blocks": ResearchModelClient._editable_blocks(draft.report.markdown),
                  "files": [f.model_dump() for f in context.plan.source_files], "observations": observations, "budget": budget,
-                 "citations": [c.model_dump(mode="json") for c in self._repair_citations(context, draft)]})
+                 "citations": [c.model_dump(mode="json") for c in self._repair_citations(context, draft)],
+                 "json_protocol_recovery": json_recovery})
+            except ResearchTeamProtocolError as exc:
+                if research_error_code(exc) not in JSON_PROTOCOL_ERRORS:
+                    raise
+                json_recovery = True
+                feedback = {"code": research_error_code(exc),
+                    "hint": "Return one complete root JSON action only; no trailing helper text. "
+                            "Keep the same reviewer-targeted block IDs and original citation bindings."}
+                step = AgentStep(step_id=stable_id("decision", agent_id, iteration), research_id=research_id,
+                    agent_id=agent_id, role="repair", action="decision", detail={"protocol_error": feedback})
+                self._save("agent_step", step.step_id, step)
+                observations.append({"protocol_error": feedback})
+                if iteration + 1 >= context.plan.budget.max_agent_iterations:
+                    raise ResearchTeamProtocolError("research_repair_protocol_invalid") from exc
+                continue
             step = AgentStep(step_id=stable_id("decision", agent_id, iteration), research_id=research_id,
                 agent_id=agent_id, role="repair", action="decision", detail=decision)
             self._save("agent_step", step.step_id, step)

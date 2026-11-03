@@ -709,3 +709,181 @@ def test_unquoted_extra_references_are_pruned_without_discarding_verified_fact(t
         assert all('unread-unquoted-evidence' not in f.evidence_ids for f in findings)
     finally:
         runtime.close()
+
+
+@pytest.mark.parametrize('always_invalid', [False, True])
+@pytest.mark.parametrize('code', ['research_role_json_invalid', 'research_role_output_truncated', 'research_role_json_required'])
+def test_reviewer_parse_failures_use_the_same_durable_protocol_limit(tmp_path, always_invalid, code):
+    from deep_research.team import ResearchTeamProtocolError
+    class BadAudit(TeamModel):
+        audits = 0
+        def json(self, role, instructions, data):
+            if role == 'reviewer':
+                self.audits += 1
+                if always_invalid or self.audits == 1:
+                    raise ResearchTeamProtocolError(code)
+                assert data['json_protocol_recovery'] is True
+            return super().json(role, instructions, data)
+    model = BadAudit()
+    runtime, job = service(tmp_path, model)
+    try:
+        approve(runtime, job)
+        runtime.scan_once()
+        repo = runtime.control_plane.repository
+        assert model.audits == 2
+        invalid = [s for s in repo.list_team_entities('agent_step', job.research_id) if s.action == 'invalid_verdict']
+        assert len(invalid) == (2 if always_invalid else 1)
+        if always_invalid:
+            assert repo.get_job(job.research_id).error_code == 'research_review_protocol_invalid'
+            with pytest.raises(ResearchNotFoundError):
+                repo.get_report(job.research_id)
+        else:
+            assert repo.get_report(job.research_id).review_status == 'passed'
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize('bad_binding', ['boolean_block', 'string_block', 'float_block', 'unread_evidence', 'explorer_evidence'])
+def test_review_bindings_cannot_be_coerced_or_point_to_unread_evidence(tmp_path, bad_binding):
+    class BadBindings(TeamModel):
+        def json(self, role, instructions, data):
+            verdict = super().json(role, instructions, data)
+            if role == 'reviewer' and 'protocol_error' not in data:
+                verdict['status'] = 'not_passed'
+                evidence_ids = []
+                if bad_binding == 'unread_evidence':
+                    evidence_ids = ['unread-evidence']
+                elif bad_binding == 'explorer_evidence':
+                    evidence_ids = [next(d['evidence'][0]['evidence_id'] for r, d in self.calls
+                        if r == 'explorer' and d['evidence'])]
+                    assert evidence_ids[0] not in {s['original']['evidence_id'] for s in data['fresh_originals']}
+                verdict['issues'] = [{'issue_id': 'issue-1', 'kind': 'citation', 'description': 'Check support.',
+                    'suggestion': 'Use the read evidence.', 'block_ids': [{'boolean_block': False, 'string_block': '0', 'float_block': 0.0}.get(bad_binding, 0)],
+                    'evidence_ids': evidence_ids}]
+            elif role == 'reviewer':
+                assert data['protocol_error']['code'] == 'research_review_invalid_bindings'
+            return verdict
+    runtime, job = service(tmp_path, BadBindings())
+    try:
+        approve(runtime, job)
+        runtime.scan_once()
+        repo = runtime.control_plane.repository
+        assert repo.get_report(job.research_id).revision == 1
+        assert len([s for s in repo.list_team_entities('agent_step', job.research_id) if s.action == 'invalid_verdict']) == 1
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize('always_invalid', [False, True])
+def test_repair_json_failures_are_charged_and_recover_without_an_extra_revision(tmp_path, always_invalid):
+    from deep_research.team import ResearchTeamProtocolError
+    class BadRepair(TeamModel):
+        repairs = 0
+        def json(self, role, instructions, data):
+            if role == 'repair':
+                self.repairs += 1
+                if always_invalid or self.repairs == 1:
+                    raise ResearchTeamProtocolError('research_role_json_invalid')
+                assert data['json_protocol_recovery'] is True
+                assert {b for issue in data['issues'] for b in issue['block_ids']} == {0}
+            return super().json(role, instructions, data)
+    model = BadRepair(reject_first=True)
+    runtime, job = service(tmp_path, model)
+    try:
+        approve(runtime, job)
+        runtime.scan_once()
+        repo = runtime.control_plane.repository
+        if always_invalid:
+            assert model.repairs == 8
+            assert repo.get_job(job.research_id).error_code == 'research_repair_protocol_invalid'
+            assert len(repo.list_team_entities('report_draft', job.research_id)) == 1
+        else:
+            assert model.repairs == 2 and repo.get_report(job.research_id).revision == 2
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize('stop_after', ['search', 'finish'])
+def test_repair_restart_restores_search_or_replays_saved_finish(tmp_path, monkeypatch, stop_after):
+    class ProcessStopped(BaseException):
+        pass
+    class SearchRepair(TeamModel):
+        def json(self, role, instructions, data):
+            if role == 'repair' and stop_after == 'search':
+                candidates = [o for o in data['observations'] if 'candidates_not_evidence' in o]
+                if not candidates:
+                    return {'action': 'search', 'query': 'native permission access procedure'}
+                if not any('evidence' in o for o in data['observations']):
+                    row = candidates[-1]['candidates_not_evidence'][0]
+                    return {'action': 'read', 'doc_id': row['doc_id'], 'locator': row['locator']}
+            return super().json(role, instructions, data)
+    runtime, job = service(tmp_path, SearchRepair(reject_first=True))
+    repo = runtime.control_plane.repository
+    save = repo.save_team_entity
+    tool = runtime.team._tool
+    def save_then_stop(kind, entity_id, item):
+        result = save(kind, entity_id, item)
+        if stop_after == 'finish' and kind == 'agent_step' and item.role == 'repair' and item.detail.get('action') == 'finish':
+            raise ProcessStopped()
+        return result
+    def search_then_stop(context, agent_id, role, task_id, action, *args):
+        result = tool(context, agent_id, role, task_id, action, *args)
+        if role == 'repair' and action == 'search':
+            raise ProcessStopped()
+        return result
+    monkeypatch.setattr(repo, 'save_team_entity', save_then_stop)
+    monkeypatch.setattr(runtime.team, '_tool', search_then_stop)
+    approve(runtime, job)
+    try:
+        with pytest.raises(ProcessStopped):
+            runtime.scan_once()
+    finally:
+        runtime.close()
+    model = SearchRepair(parallel=False)
+    resumed = ResearchRuntimeService.from_local_catalog(database_path=tmp_path / 'research.db',
+        documents_dir=tmp_path / 'documents', planner=TeamPlanner(), team_model=model)
+    try:
+        resumed.scan_once()
+        repo = resumed.control_plane.repository
+        assert repo.get_report(job.research_id).revision == 2
+        steps = repo.list_team_entities('agent_step', job.research_id)
+        if stop_after == 'finish':
+            assert not any(role == 'repair' for role, _ in model.calls)
+        else:
+            assert sum(s.role == 'repair' and s.action == 'search' for s in steps) == 1
+            assert sum(s.role == 'repair' and s.action == 'read' for s in steps) == 1
+    finally:
+        resumed.close()
+
+
+@pytest.mark.parametrize('kind', ['tokens', 'actions'])
+def test_budget_reservations_are_atomic_across_repository_connections(tmp_path, kind):
+    from deep_research.team_contracts import AgentStep
+    from agent.schemas.research import ResearchJob
+    repositories = [SQLiteResearchRepository(tmp_path / 'shared.db') for _ in range(2)]
+    repositories[0].create_job(ResearchJob(research_id='research-race', user_id='alice',
+        request=ResearchRequest(query='Check current permissions.', source_scope={'document_ids': ['alpha']})))
+    barrier = Barrier(2)
+    def reserve(index):
+        barrier.wait(timeout=5)
+        repo = repositories[index]
+        try:
+            if kind == 'tokens':
+                repo.reserve_model_tokens('research-race', 700, 1000)
+            else:
+                repo.reserve_team_action(AgentStep(step_id=f'action-{index}', research_id='research-race',
+                    agent_id=f'agent-{index}', role='explorer', action='read'), 1, 1)
+            return True
+        except (ResearchTokenBudgetExceeded, RuntimeError) as exc:
+            assert str(exc) in {'research_completion_budget_exceeded', 'research_tool_budget_exceeded'}
+            return False
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sum(pool.map(reserve, [0, 1])) == 1
+        if kind == 'tokens':
+            assert repositories[0].model_tokens_used('research-race') == 700
+        else:
+            assert len(repositories[0].list_team_entities('agent_step', 'research-race')) == 1
+    finally:
+        for repo in repositories:
+            repo.close()

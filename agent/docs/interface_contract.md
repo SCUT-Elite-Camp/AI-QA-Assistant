@@ -122,6 +122,22 @@ exploration tools. Existing saved plans without the field parse as `legacy` for
 historical reads only; their runtime is removed. New execution requires a new
 approved harness job, never a silent conversion of old approval.
 
+Reviewer JSON parsing/truncation and verdict-schema failures share one durable
+protocol correction on the same draft (at most two attempts), without consuming a
+report-repair round. Trace steps record `invalid_verdict` (null verdict for parse
+failures) and `audit_verdict`; terminal exhaustion is
+`research_review_protocol_invalid`. Raw issue block IDs must be integers, never
+coerced booleans/strings; issue Evidence IDs must belong to that audit's freshly
+read originals. Markdown tables require a citation on every data row.
+Repair JSON failures count toward the existing decision cap; exhaustion is
+`research_repair_protocol_invalid`. Restart restores saved search locators as
+observations, not evidence, and revalidates/replays a saved finish decision
+without another model call. Token/tool read-check-reserve transactions use
+SQLite `BEGIN IMMEDIATE` across repository connections. This still assumes one
+application dispatcher per Research database; distributed worker leases are not
+provided. Approval, source access/version/hash and exact-revision release gates
+continue to apply.
+
 Plans add `source_files` and budgets `max_parallel_agents`, `max_review_rounds`
 and `max_agent_iterations`. Snapshot adds nullable `team` with role outcomes,
 draft metadata/review status, review corrections and durable token consumption.

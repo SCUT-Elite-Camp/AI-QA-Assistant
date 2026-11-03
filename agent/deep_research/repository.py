@@ -890,6 +890,9 @@ class SQLiteResearchRepository:
     def reserve_model_tokens(self, research_id: str, tokens: int, limit: int) -> str:
         from .model_budget import ResearchTokenBudgetExceeded
         with self._lock, self._connection:
+            # Serialize read-check-insert across connections/processes, not
+            # just threads sharing this repository instance.
+            self._connection.execute("BEGIN IMMEDIATE")
             spent = self._connection.execute("SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=?", (research_id,)).fetchone()[0]
             if spent + tokens > limit:
                 raise ResearchTokenBudgetExceeded("research_completion_budget_exceeded")
@@ -908,7 +911,8 @@ class SQLiteResearchRepository:
             return int(self._connection.execute("SELECT COALESCE(SUM(charged_tokens),0) FROM research_model_usage WHERE research_id=?", (research_id,)).fetchone()[0])
 
     def reserve_team_action(self, step: AgentStep, total_limit: int, agent_limit: int) -> None:
-        with self._lock:
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
             steps = self.list_team_entities("agent_step", step.research_id)
             actions = [s for s in steps if s.action in {"search", "read"}]
             if len(actions) >= total_limit or sum(s.agent_id == step.agent_id for s in actions) >= agent_limit:
