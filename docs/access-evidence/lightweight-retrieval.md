@@ -92,3 +92,12 @@ original excerpts, stable locators and version changes using real identity/nativ
 permission checks. Measure process memory and latency on the actual server.
 Mocked models are valid for contract tests only. A failing answer-model API still
 prevents real generated answers; source retrieval success does not make that pass.
+# Thinking policy update — 2026-11-05
+
+Thinking/auto now defaults to the independent `SourceBindingGate`; it does not
+import or run MiniCheck even when the legacy semantic-verification flag is true.
+Current native source checks, version/hash, exact answer/quote bindings and release
+guards remain. The records do not claim semantic support. The existing
+`search_documents` tool uses this profile's SQLite/sqlite-vec + FTS5 backend;
+catalog and full reads use the same document projections. See
+[Thinking tool-loop smoke](../../agent/docs/chat_mode_contract.md).

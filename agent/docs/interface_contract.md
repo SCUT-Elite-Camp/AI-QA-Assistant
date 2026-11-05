@@ -1,5 +1,12 @@
 # Web-Agent Interface Contract
 
+2026-11-05 Thinking update: default Thinking/auto no longer depends on MiniCheck.
+Current source access and exact quote binding still gate release; internal
+verification records identify `source_binding_only` / `not_evaluated`. Chat,
+citation, Reader and trusted Memory DTOs are unchanged. Lightweight retrieval uses
+the existing registered search/catalog/read functions over the configured SQLite
+index and matching projections.
+
 2026-11-05: shared model settings are administrator-only at the BFF. Test/save
 require an explicit key on provider-host changes; text connection tests reject
 empty responses. Save updates both chat modes and optionally persists through

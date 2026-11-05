@@ -1,5 +1,4 @@
 """Local MiniCheck support verification, after exact claim/source binding."""
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import threading
@@ -10,10 +9,7 @@ from agent.evidence.minicheck_identity import verified_minicheck_weights
 from agent.service.access_guard import check_model_access
 from agent.service.permission_service import PermissionResolutionError
 from agent.errors.exceptions import BudgetExceeded
-
-
-class VerificationUnavailable(RuntimeError):
-    pass
+from agent.evidence.binding_gate import SupportCheck, VerificationUnavailable
 
 
 class MiniCheck:
@@ -80,21 +76,6 @@ class MiniCheck:
 @lru_cache(maxsize=1)
 def local_minicheck(path: str):
     return MiniCheck(path)
-
-
-@dataclass(frozen=True)
-class SupportCheck:
-    accepted: bool
-    claims: list[dict]
-    method: str = 'minicheck'
-
-    def feedback(self, binding):
-        originals = {item["claim_id"]: item for item in binding["claims"]}
-        return {"kind": "claim_support_not_confirmed", "claims": [
-            {**row, "supports": originals[row["claim_id"]]["supports"]}
-            for row in self.claims if row["verdict"] != "supported"],
-            "instruction": "Reconsider against current sources. This verdict is not proof of falsity. "
-                           "Acquire evidence, correct or remove unsupported assertions, or abstain."}
 
 
 class EvidenceGate:

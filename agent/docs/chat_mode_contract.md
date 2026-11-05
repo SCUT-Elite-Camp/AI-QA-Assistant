@@ -208,3 +208,27 @@ marked. A dialog shows each quote and source document title; opening the full
 source uses the message-bound Reader with current source permissions/version/hash
 checks. Stored quotes/titles are saved snapshots under the existing history
 ownership/membership policy, not positive grants or fresh Reader evidence.
+
+# Thinking lightweight release policy — 2026-11-05
+
+The default Thinking/auto pipeline and standalone AgentRunner use
+`SourceBindingGate`, independent of `CLAIM_SEMANTIC_VERIFICATION_ENABLED`.
+They do not import or invoke MiniCheck. Exact quote/reference binding, current
+native permissions, source versions/hashes, Memory lineage, deadlines, tool
+budgets and post-generation release checks remain mandatory. Private verification
+records use `source_binding_only` and `not_evaluated`; no semantic truth verdict
+is claimed. Explicit offline semantic-verifier utilities remain separate.
+
+On the lightweight deployment, the registered `search_documents` function uses
+SQLite/sqlite-vec + FTS5 with ONNX query embeddings. The same native tool supports
+hybrid/vector/BM25; `find_documents` and `get_document` operate on the matching
+authorized catalog/projections. No duplicate tool name or model-side backend
+selection is introduced. Thinking can search again with another query/mode,
+browse the catalog and read full documents before `prepare_answer`.
+
+Controlled loop smoke (not real model/quality acceptance):
+`python -m eval.thinking_lightweight_smoke --user-id USER --output PRIVATE_PATH`.
+This uses deterministic model decisions with the actual configured index,
+embedding and native account. It exercises two conversational turns with trusted
+Memory, four source tool calls per turn and an invalid-quote rejection. It makes
+no model API calls, persists no chats and changes no ACL or service configuration.

@@ -7,7 +7,7 @@ from typing import Any, Optional
 from agent.chat.fast import FastPipeline
 from agent.chat.thinking import ThinkingPipeline
 from agent.config.settings import settings
-from agent.evidence import CitationChecker, EvidenceGate
+from agent.evidence import CitationChecker, SourceBindingGate
 from agent.evidence.locator import canonical_chunk_id
 from agent.formatter.answer_formatter import AnswerFormatter
 from agent.llm.base import BaseLLM
@@ -57,7 +57,7 @@ class Agent:
         memory_coordinator: MemoryCoordinator | None = None,
         runner: AgentRunner | None = None,
         tool_executor: ToolExecutor | None = None,
-        evidence_gate: EvidenceGate | None = None,
+        evidence_gate: SourceBindingGate | None = None,
         citation_checker: CitationChecker | None = None,
         orchestrator: ThinkingPipeline | None = None,
         permission_service: PermissionService | None = None,
@@ -100,7 +100,7 @@ class Agent:
 
         self.runner = runner or AgentRunner(llm=self.runtime_llm, registry=self.registry)
         self.tool_executor = tool_executor or ToolExecutor(self.registry)
-        self.evidence_gate = evidence_gate or EvidenceGate()
+        self.evidence_gate = evidence_gate or SourceBindingGate()
         self.citation_checker = citation_checker or CitationChecker()
         self.memory_coordinator = memory_coordinator or MemoryCoordinator()
         self.orchestrator = orchestrator or ThinkingPipeline(
@@ -432,7 +432,7 @@ class Agent:
         run_result: AgentRunResult,
     ) -> tuple[StatusCode, str, str]:
         if run_result.stop_reason == StopReason.QUALITY_VALIDATION_FAILED:
-            return StatusCode.QUALITY_VALIDATION_FAILED, "The answer did not pass source binding or MiniCheck verification within the execution budget.", "answer_grounding"
+            return StatusCode.QUALITY_VALIDATION_FAILED, "The answer did not pass source binding checks within the execution budget.", "answer_grounding"
         if run_result.stop_reason == StopReason.NO_RELEVANT_CONTEXT:
             return (
                 StatusCode.NO_RELEVANT_CONTEXT,

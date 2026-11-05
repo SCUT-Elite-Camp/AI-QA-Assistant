@@ -7,8 +7,10 @@ AI-QA-Assistant is a multi-service question-answering application. The web UI, A
 An opt-in [lightweight retrieval profile](docs/access-evidence/lightweight-retrieval.md)
 uses a workstation-built SQLite/sqlite-vec + FTS5 index and local INT8 ONNX query
 embeddings. It preserves current native access and evidence checks. Neural reranking
-and MiniCheck can be explicitly disabled for that profile; this does not establish
-semantic factual support or repair an unavailable answer-model API.
+can be explicitly disabled for that profile. Thinking now uses a lightweight
+source-binding gate without MiniCheck; this does not establish semantic factual
+support or repair an unavailable answer-model API. See the current
+[Thinking policy](agent/docs/chat_mode_contract.md#thinking-lightweight-release-policy--2026-11-05).
 
 Browse the [documentation index](docs/README.md) for module guides, current contracts, test reports and archived Q1 specifications.
 

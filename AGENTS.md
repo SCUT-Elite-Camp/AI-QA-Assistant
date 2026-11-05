@@ -8,6 +8,8 @@
 
 ## Security and evidence
 
+- Per the user's 2026-11-05 Thinking policy, the default Thinking/auto runtime uses `SourceBindingGate` unconditionally, without importing or running MiniCheck. Keep exact quote/citation binding and current source-native permission/version/hash checks. Legacy offline semantic-verifier utilities are not a Thinking dependency; their configuration flag does not re-enable classification in Thinking. Record `source_binding_only` / `not_evaluated`, never semantic support.
+
 - Browser identity is session-owned. Bearer/shared internal secrets remain server-side. No anonymous fallback, browser-provided authorization contexts, positive-grant caching, or admin bypass of source-native permissions.
 - Confluence authority is local ACL intersected with native read permission and explicit account/site bindings. `SOURCE_ACCESS_MODE=native`; `CONFLUENCE_AUTH_ENV_FILE` points at ignored credentials. Never commit populated `.env` files, source exports, model weights or runtime databases.
 - Per the user's 2026-10-19 policy, explicit local Research development mode (`RESEARCH_DEVELOPMENT_MODE=true`, loopback `HOST`) grants every catalog file to an enabled signed-in user without file/native ACL filtering. Keep ownership, session/CSRF, source version/hash and review/release checks. This Research-only development exception is server-configured, never browser-selected; production keeps the flag false and uses native permissions.

@@ -1,7 +1,7 @@
 """Trusted Memory and source capabilities enter one bounded Agent loop."""
 from agent.chat.sources import selected_sources
 from agent.chat.result import OrchestrationResult
-from agent.evidence import CitationChecker, EvidenceGate
+from agent.evidence import CitationChecker, SourceBindingGate
 from agent.memory.coordinator import MemoryCoordinator
 from agent.runtime.profile import ExecutionProfileResolver
 from agent.schemas.query_plan import QueryPlan, SourceIntent, SourceKind
@@ -13,7 +13,7 @@ class ThinkingPipeline:
                  evidence_gate=None, citation_checker=None):
         self.runner, self.tool_executor = runner, tool_executor
         self.memory_coordinator = memory_coordinator or MemoryCoordinator()
-        self.evidence_gate = evidence_gate or EvidenceGate()
+        self.evidence_gate = evidence_gate or SourceBindingGate()
         self.citation_checker = citation_checker or CitationChecker()
 
     def run(self, request, *, trace_id, query_plan=None):

@@ -12,6 +12,8 @@
 
 ## 开发边界
 
+- 2026-11-05 用户进一步明确：Thinking/auto 默认直接使用独立 `SourceBindingGate`，删除对 MiniCheck 执行与导入的依赖，不再通过 `CLAIM_SEMANTIC_VERIFICATION_ENABLED` 开关选择分类器。保留原生权限、版本/hash、精确引用与释放检查；旧语义核验工具仅用于显式离线验证，不属于 Thinking 运行依赖。
+
 - 2026-10-15 用户选型：断言语义核验仅保留 `lytang/MiniCheck-DeBERTa-v3-Large`。2026-10-19 用户授权 Thinking 在线接入，拒绝后回到同一预算循环；不保留其他核验模型的执行分支或隐式回退。
 - 2026-11-05 用户明确授权轻量服务器通过 `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false` 跳过 MiniCheck；只保留精确来源绑定，记录 `source_binding_only` / `not_evaluated`，不声称完成语义核验。默认配置继续启用 MiniCheck。来源原生权限、版本/hash、引用和释放检查不变。
 

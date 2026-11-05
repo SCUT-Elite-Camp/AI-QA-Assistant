@@ -153,6 +153,7 @@ class Settings(BaseModel):
     THINKING_TIMEOUT_SECONDS: float = Field(default_factory=lambda: _env_float("THINKING_TIMEOUT_SECONDS", 180), gt=0, le=600)
     MINICHECK_MODEL_PATH: str = Field(default_factory=lambda: os.getenv("MINICHECK_MODEL_PATH", "data-persistence/models/minicheck"), validate_default=True)
     MINICHECK_CPU_THREADS: int = Field(default_factory=lambda: _env_int("MINICHECK_CPU_THREADS", 4), ge=1, le=32)
+    # Legacy/offline EvidenceGate only; default Thinking uses SourceBindingGate.
     CLAIM_SEMANTIC_VERIFICATION_ENABLED: bool = Field(default_factory=lambda: os.getenv("CLAIM_SEMANTIC_VERIFICATION_ENABLED", "true"), validate_default=True)
 
     LLM_API_KEY: str = Field(default_factory=lambda: os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY", ""), repr=False)

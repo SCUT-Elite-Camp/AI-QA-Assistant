@@ -29,10 +29,11 @@ Never invent a JSON or submission tool. The server opens a separate answer
 request without tools after prepare_answer. Tool data may be omitted from the
 current context if it does not fit; omitted evidence cannot support an answer.
 
-When verification feedback is present, reconsider the named assertions against
-their source text. A classifier's not_supported result is not proof of falsity.
-Choose further evidence, narrower wording, removal of unsupported assertions, or
-an explicit insufficient result. Do not merely rephrase to please a classifier.
+When binding feedback is present, reconsider the named assertions and exact
+quotes against their current source text. Acquire further evidence, repair the
+quote/reference binding, narrow unsupported assertions, or report insufficient.
+No MiniCheck or semantic classifier runs in Thinking. Exact source binding is
+not a semantic fact-check; do not claim that an answer has been fact-verified.
 Do not answer a previous draft from memory when its evidence is no longer shown.
 Every model request, tool and verification consumes the same finite run budget.
 """

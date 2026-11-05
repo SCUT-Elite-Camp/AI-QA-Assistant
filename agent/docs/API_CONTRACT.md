@@ -1,5 +1,11 @@
 # API Contract
 
+2026-11-05 Thinking update: Thinking/auto now uses an independent source-binding
+gate unconditionally. MiniCheck and its legacy enable flag are outside this chat
+execution path. Exact binding and current permissions/version/hash checks remain;
+records explicitly say `source_binding_only` / `not_evaluated`. See the current
+[mode policy and controlled smoke](chat_mode_contract.md).
+
 2026-11-05: `/api/config/llm/test` requires a nonempty Chat Completions text
 response; HTTP 200 alone is insufficient. Changing provider hosts without a new
 key is rejected (422). Save applies the model to Fast and Thinking; persistence

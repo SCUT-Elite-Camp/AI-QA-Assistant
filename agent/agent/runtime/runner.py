@@ -4,8 +4,8 @@ import logging
 
 from agent.chat.thinking_prompt import AGENT_INSTRUCTION, ANSWER_INSTRUCTION
 from agent.config.settings import settings
-from agent.evidence import EvidenceGate
-from agent.evidence.gate import VerificationUnavailable
+from agent.evidence import SourceBindingGate
+from agent.evidence.binding_gate import VerificationUnavailable
 from agent.evidence.answer_grounding import GROUNDING_INSTRUCTION, parse_grounded_answer, validate_grounded_answer
 from agent.errors.exceptions import LLMToolCallValidationError
 from agent.runtime.budget import BudgetExceeded, RunBudget
@@ -34,7 +34,7 @@ class AgentRunner:
             required_attachments=(), require_evidence=True, soul_content=None, budget=None):
         budget = budget or self.new_budget()
         executor = tool_executor or ToolExecutor(self.registry)
-        gate = evidence_gate or EvidenceGate()
+        gate = evidence_gate or SourceBindingGate()
         result = AgentRunResult(stop_reason=StopReason.POLICY_LIMIT)
         pool, feedback, repeated = EvidencePool(), None, {}
         rejected = False
@@ -187,7 +187,7 @@ class AgentRunner:
                     continue
                 checked = gate.evaluate(binding, selected, budget=budget)
                 result.verification = {"accepted": checked.accepted, "claims": checked.claims,
-                                       "method": getattr(checked, 'method', 'minicheck')}
+                                       "method": checked.method}
                 if not checked.accepted:
                     feedback, rejected = checked.feedback(binding), True
                     continue
