@@ -7,7 +7,7 @@
 2026-10-22：可选多实例模式使用 PostgreSQL、Redis 共享会话/限流与可续传任务。
 Chat/选中文本提交返回 202，由独立 Worker 执行；页面订阅阶段进度，最终结果保留来源释放检查。
 默认仍为原本地模式。先按[运行手册](../docs/scaling/redis-multi-instance-runbook.md)迁移和配置，
-再启用 `MULTI_INSTANCE_ENABLED=true`；`pnpm build` 在配置 `DATABASE_URL` 时只构建，PG 迁移必须显式执行。
+再启用 `MULTI_INSTANCE_ENABLED=true`；`pnpm build` 只构建，不读写数据库。SQLite/Turso 与 PG 迁移均须在部署时显式执行。
 [实施记录](../docs/scaling/redis-multi-instance-implementation-20261022.md)区分协议通过与一万连接未通过的容量结果。
 
 2026-10-15：按用户要求，普通聊天和主题浏览直接读取已保存的快照，不再同步回源验证。列表、详情、收藏、主题摘要/文档列表/对话树继续检查本地账号、聊天归属和主题成员。来源更新或撤权不自动隐藏这些历史快照；再次问答、Memory 复用及引用原文 Reader 的实时校验保留。
@@ -124,6 +124,8 @@ pnpm dev
 
 # 生产构建
 pnpm build
+# 部署前，配置目标数据库后显式迁移（PostgreSQL 使用 pnpm db:migrate:pg）
+pnpm db:migrate
 pnpm preview
 ```
 
@@ -157,7 +159,8 @@ pnpm preview
 
 ## 本地验证
 
-执行 `pnpm test`、`pnpm exec vue-tsc -p tsconfig.app.json --noEmit` 和 `pnpm build`。
+执行 `pnpm test`、`pnpm lint`、`pnpm exec vue-tsc -p tsconfig.app.json --noEmit` 和 `pnpm build`。
+构建不自动迁移本地或远端数据库；部署前备份并对目标库执行完整迁移。
 组件/路由测试不代替真实模型与浏览器人工验收。三类来源、撤权、Reader 和 Topic
 角色的实际 BFF HTTP 探针见根运行手册，结果见[整合报告](../docs/testing/integration/pr63-integration-acceptance.md)。
 

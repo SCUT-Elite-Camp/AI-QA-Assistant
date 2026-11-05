@@ -63,7 +63,7 @@ const formatTime = (iso: string): string => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-const mimeIcon = (name: string, _mime?: string): string => {
+const mimeIcon = (name: string): string => {
   const n = (name || '').toLowerCase()
   if (n.endsWith('.pptx') || n.endsWith('.ppt')) return 'i-lucide-presentation'
   if (n.endsWith('.xlsx') || n.endsWith('.xls') || n.endsWith('.csv')) return 'i-lucide-table'
@@ -141,7 +141,7 @@ async function openPreview(item: FileItem) {
   try {
     const text = await $fetch<string>(`/api/files/${item.id}`)
     previewContent.value = typeof text === 'string' ? text : JSON.stringify(text, null, 2)
-  } catch (err) {
+  } catch {
     previewContent.value = 'Failed to load document content'
   } finally {
     previewLoading.value = false
@@ -161,7 +161,7 @@ async function handleDelete(item: FileItem) {
     })
     toast.add({ title: 'Document removed', color: 'success' })
     await loadFiles()
-  } catch (err: any) {
+  } catch {
     toast.add({ title: 'Failed to delete file', color: 'error' })
   }
 }
@@ -338,7 +338,7 @@ onMounted(async () => {
         >
           <!-- Mime Icon -->
           <div class="size-10 rounded-xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center shrink-0">
-            <UIcon :name="mimeIcon(item.originalName, item.mimeType)" class="size-5" />
+            <UIcon :name="mimeIcon(item.originalName)" class="size-5" />
           </div>
 
           <!-- Document details -->

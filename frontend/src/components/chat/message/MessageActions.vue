@@ -69,7 +69,7 @@ function extractDateFromDoc(title?: string, docId?: string, lastUpdated?: string
   // 1. Pattern: YYYY-MM-DD or YYYY_MM_DD or YYYY.MM.DD or YYYY-M-D
   const matchYMD = str.match(/(20\d\d)[-_./](\d{1,2})[-_./](\d{1,2})/)
   if (matchYMD) {
-    const [_, y, m, d] = matchYMD
+    const [, y, m, d] = matchYMD
     const parsed = new Date(Number(y), Number(m) - 1, Number(d))
     if (!isNaN(parsed.getTime())) return parsed
   }

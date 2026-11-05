@@ -106,7 +106,7 @@ Latest desktop refinements and verification limits are recorded in the [2026-10-
 
 ## CI and dependency compatibility
 
-The Personal Library pull request workflow uses Python 3.11, Node.js 22, and pnpm 10. Its canonical install commands are:
+The system integration workflow runs the Agent, Pipeline/Storage/Toolset and frontend suites on pull requests and pushes to `optimization` or `toolset`. It uses Python 3.11, Node.js 22, and pnpm 10. Its canonical install commands are:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -116,3 +116,5 @@ cd frontend && pnpm install --frozen-lockfile
 Root `requirements.txt` also includes PDF table extraction and CPU OCR dependencies; no separate table requirements files are needed. Tesseract and its language data remain system dependencies.
 
 The frontend lockfile is committed at `frontend/pnpm-lock.yaml`. Root Python requirements use conservative major-version bounds for direct dependencies; exact transitive versions are not locked, so this is a compatibility policy rather than a fully locked Python environment.
+
+`pnpm build` only builds assets; it never opens or migrates an application database. Before deployment, back up the target database and explicitly run `pnpm db:migrate` (SQLite/Turso) or `pnpm db:migrate:pg` (PostgreSQL) from `frontend/`.

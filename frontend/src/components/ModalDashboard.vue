@@ -135,7 +135,7 @@ function formatDate(dateStr: string): string {
       hour: '2-digit',
       minute: '2-digit'
     })
-  } catch (e) {
+  } catch {
     return dateStr
   }
 }
