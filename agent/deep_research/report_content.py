@@ -105,6 +105,21 @@ class ReportContent:
         return not cls._uncited_factual_blocks(content)
 
     @classmethod
+    def _uncited_table_rows(cls, content: str) -> list[str]:
+        uncited = []
+        table_data = False
+        for line in content.splitlines():
+            cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+            if len(cells) > 1 and all(re.fullmatch(r':?-+:?', cell) for cell in cells):
+                table_data = True
+            elif table_data:
+                if '|' not in line:
+                    table_data = False
+                elif not cls._CITATION.search(line):
+                    uncited.append(line)
+        return uncited
+
+    @classmethod
     def _uncited_factual_blocks(cls, content: str) -> list[str]:
         """Return concrete factual blocks that have no citation marker."""
 
@@ -115,6 +130,9 @@ class ReportContent:
             # factual paragraph and silently accept missing citations.
             text = re.sub(r'(?m)^#{1,6}\s+[^\n]*(?:\n|$)', '', block).strip()
             if not text:
+                continue
+            if cls._uncited_table_rows(text):
+                uncited.append(text)
                 continue
             # Pure section labels and explicit insufficiency statements do not
             # introduce facts. Everything else must remain traceable.

@@ -76,6 +76,9 @@ pnpm run dev
 
 Windows 生产式联调可使用 `pnpm build` 后运行其生成的 Node server；
 `AI_QA_BUILD_DIR` 可以将输出移到 checkout 外。不要再启动独立附件进程。
+`pnpm build` 只构建，不执行数据库迁移。启动生产式 Node server 前，须对已备份的
+目标库显式执行 `pnpm db:migrate`（SQLite/Turso）或 `pnpm db:migrate:pg`（PG）。
+请求与个人库清理 Worker 共享数据库初始化屏障，避免初始化 DDL 与后台查询竞争。
 隔离 Compose 仍可使用 `AI_QA_ACCEPTANCE_VOLUME_ROOT` 和独立项目名，保留原 volumes、
 BM25 与集合。实际模型/源站配置和冻结 fixture 不在仓库中，不能用 mock 代替真实验收。
 

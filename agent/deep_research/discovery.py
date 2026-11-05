@@ -8,7 +8,7 @@ import json
 import re
 
 from agent.schemas.research import ResearchTask, ResearchJobStatus, ResearchReport, ResearchLimitation, VerifiedEvidence, ResearchEventType, ResearchResultStatus
-from .team import ResearchTeamCoordinator as Core, ResearchTeamProtocolError, ResearchReviewRejected, stable_id
+from .team import ResearchTeamCoordinator as Core, ResearchTeamProtocolError, ResearchReviewRejected, stable_id, JSON_PROTOCOL_ERRORS
 from .team_contracts import AgentStep, AgentResult, ExplorationDecision, ReportReview, ReviewIssue, report_digest
 from .chapters import CHAPTER_INSTRUCTIONS, bind_chapter, bind_claims, assemble, validate_positions
 from .quality import validate_audit
@@ -33,7 +33,8 @@ class DiscoveryCoordinator(Core):
                 'report_blocks': [b for b in data['report_blocks'] if b['block_id'] in block_ids],
                 'fresh_originals': [s for s in data['fresh_originals'] if refs.intersection(
                     [s['original']['evidence_id'], *s.get('evidence_aliases', [])])]}
-            key = stable_id('review-batch', data['draft_hash'], index)
+            inputs.update({k: data[k] for k in ('json_protocol_recovery', 'protocol_error', 'protocol_attempt') if k in data})
+            key = stable_id('review-batch', data['draft_hash'], index, data.get('protocol_attempt', 0))
             cached = next((s for s in self._items('agent_step', context.job.research_id) if s.step_id == key), None)
             self.guard(context)
             result = cached.detail if cached else super()._json(context, role, instructions +
@@ -354,7 +355,10 @@ class DiscoveryCoordinator(Core):
         return self._draft(context, report, 'assembly-' + rid)
 
     def _structure(self, draft, language):
+        from .report_content import ReportContent
         issues = []
+        if ReportContent._uncited_table_rows(draft.report.markdown):
+            issues.append('Every table data row requires its own citation.')
         try:
             validate_positions(draft.report.markdown, draft.report.atomic_claims)
         except ValueError as exc:
@@ -375,6 +379,31 @@ class DiscoveryCoordinator(Core):
         return issues
 
     def review(self, rid):
+        draft = self.latest_draft(rid)
+        previous = next((r for r in self._items('report_review', rid) if r.draft_id == draft.draft_id), None)
+        if previous:
+            self.context(rid)
+            return previous
+        invalid = [s for s in self._items('agent_step', rid)
+                   if s.action == 'invalid_verdict' and s.detail.get('draft_id') == draft.draft_id]
+        for attempt in range(len(invalid), 2):
+            try:
+                return self._review_once(rid, attempt, invalid[-1].detail['error_code'] if invalid else None)
+            except (ValueError, TypeError, AttributeError, ResearchTeamProtocolError) as exc:
+                code = str(exc)
+                if isinstance(exc, ResearchTeamProtocolError) and code not in JSON_PROTOCOL_ERRORS and not code.startswith(('research_review_', 'research_full_text_', 'invalid_review_')):
+                    raise
+                key = stable_id('audit-invalid', draft.draft_id, attempt)
+                step = AgentStep(step_id=key, research_id=rid,
+                    agent_id=stable_id('reviewer', rid, draft.revision), role='reviewer', action='invalid_verdict',
+                    detail={'draft_id': draft.draft_id, 'report_hash': draft.report_hash,
+                            'attempt': attempt + 1, 'error_code': code,
+                            'verdict': next((s.detail['verdict'] for s in self._items('agent_step', rid)
+                                if s.step_id == stable_id('audit-output', draft.draft_id, attempt)), None)})
+                invalid.append(self._save('agent_step', key, step))
+        raise ResearchTeamProtocolError('research_review_protocol_invalid')
+
+    def _review_once(self, rid, attempt, error_code):
         context = self.context(rid)
         draft = self.latest_draft(rid)
         previous = next((r for r in self._items('report_review', rid) if r.draft_id == draft.draft_id), None)
@@ -403,7 +432,9 @@ class DiscoveryCoordinator(Core):
                 'negative_or_exclusive': bool(re.search(r'\b(no|only|never|undefined)\b', claim.statement, re.I))})
         key = stable_id('atomic-verdict', draft.draft_id)
         cached = next((s for s in self._items('agent_step', rid) if s.step_id == key), None)
-        verdict = cached.detail['verdict'] if cached else self._json(context, 'reviewer',
+        output_key = stable_id('audit-output', draft.draft_id, attempt)
+        raw_output = cached or next((s for s in self._items('agent_step', rid) if s.step_id == output_key), None)
+        verdict = raw_output.detail['verdict'] if raw_output else self._json(context, 'reviewer',
             'Independently review every ATOMIC proposition and all supplied original supports. One sentence can contain multiple claims. '
             'Check actor, time, conditions, quantities, comparisons, inference basis, counterevidence and overgeneralization. '
             'Exact quotes/locators are identity checks, not semantic proof. Missing parameters or formal definitions do not mean no mechanism. '
@@ -419,16 +450,29 @@ class DiscoveryCoordinator(Core):
             'Every assertion target needs one check; negative/exclusive claims need counterevidence_checked. '
             'If a fact was omitted, give a specific actionable issue; do not manufacture missing answers to speculative hypotheses.',
             {'agent_id': agent_id, 'draft_hash': draft.report_hash, 'objective': context.plan.objective,
+             'json_protocol_recovery': attempt > 0, 'protocol_attempt': attempt,
+             'protocol_error': {'code': error_code, 'hint': 'Return complete valid JSON with strict integer block IDs and only supplied original Evidence IDs.'} if error_code else None,
              'report_spec': context.plan.report_spec.model_dump(mode='json'),
              'initial_hypotheses_not_requirements': [t.hypotheses for t in context.tasks],
              'atomic_claims': [c.model_dump(mode='json') for c in draft.report.atomic_claims],
              'assertion_targets': targets, 'report_markdown': draft.report.markdown, 'report_blocks': blocks,
              'fresh_originals': sources, 'journal': {k: v for k, v in self.journal(rid).items() if k != 'chapters'},
              'source_context': self._source_context(context, {c.doc_id for c in draft.report.citations})})
-        if not cached:
-            step = AgentStep(step_id=key, research_id=rid, agent_id=agent_id, role='reviewer', action='review_verdict',
-                             detail={'report_hash': draft.report_hash, 'verdict': verdict})
-            self._save('agent_step', key, step)
+        if not raw_output:
+            self._save('agent_step', output_key, AgentStep(step_id=output_key, research_id=rid, agent_id=agent_id,
+                role='reviewer', action='audit_output', detail={'draft_id': draft.draft_id,
+                    'report_hash': draft.report_hash, 'attempt': attempt + 1, 'verdict': verdict}))
+        read_ids = {eid for s in sources for eid in [s['original']['evidence_id'], *s.get('evidence_aliases', [])]}
+        if not isinstance(verdict.get('issues'), list):
+            raise ResearchTeamProtocolError('research_review_issues_required')
+        for issue in verdict['issues']:
+            if (not isinstance(issue, dict) or not isinstance(issue.get('block_ids'), list)
+                    or not issue['block_ids'] or any(type(i) is not int or not 0 <= i < len(blocks) for i in issue['block_ids'])
+                    or not isinstance(issue.get('evidence_ids', []), list)
+                    or any(not isinstance(e, str) or e not in read_ids for e in issue.get('evidence_ids', []))):
+                raise ResearchTeamProtocolError('research_review_invalid_bindings')
+        if verdict.get('status') == 'passed' and verdict['issues']:
+            raise ResearchTeamProtocolError('invalid_review_verdict')
         assertions, issues = validate_audit(verdict, targets=targets, originals=sources, blocks=blocks)
         bound_claims = {c.claim_id: c for c in draft.report.atomic_claims}
         for audit in assertions:
@@ -485,6 +529,9 @@ class DiscoveryCoordinator(Core):
             status='not_passed' if issues else 'passed', issues=issues, audit_version=3,
             checked_block_ids=list(all_blocks), checked_citation_numbers=sorted(used),
             assertion_checks=[a.model_dump() for a in assertions], coverage_checks=[], full_text_review=whole)
+        if not cached:
+            self._save('agent_step', key, AgentStep(step_id=key, research_id=rid, agent_id=agent_id,
+                role='reviewer', action='audit_verdict', detail={'report_hash': draft.report_hash, 'verdict': verdict}))
         saved = self._save('report_review', review.review_id, review)
         self.repository.append_event(research_id=rid, event_key='review:' + review.review_id,
             event_type=ResearchEventType.REPORT_REVIEWED, stage='review_report',
@@ -515,9 +562,36 @@ class DiscoveryCoordinator(Core):
                         if s.agent_id == agent_id and s.action == 'tool_result']
         decisions = [s for s in self._items('agent_step', rid) if s.agent_id == agent_id and s.action == 'decision']
         replay = decisions[-1] if decisions and decisions[-1].detail.get('action') == 'finish' else None
+        json_recovery = any(s.detail.get('protocol_error', {}).get('code') in JSON_PROTOCOL_ERRORS for s in decisions)
         for iteration in range(len(decisions) - bool(replay), context.plan.budget.max_agent_iterations):
             budget = self._agent_budget(context, 'repair', iteration, agent_id, 8)
-            decision = replay.detail if replay else self._json(context, 'repair',
+            try:
+                decision = replay.detail if replay else self._repair_decision(context, agent_id, draft, review, observations, budget, json_recovery)
+            except ResearchTeamProtocolError as exc:
+                if str(exc) not in JSON_PROTOCOL_ERRORS:
+                    raise
+                json_recovery = True
+                feedback = {'code': str(exc), 'hint': 'Return one complete root JSON action with the same review-targeted block IDs and atomic claims.'}
+                self._record(context, agent_id, 'repair', 'decision', {'protocol_error': feedback}, iteration)
+                observations.append({'protocol_error': feedback})
+                if iteration + 1 >= context.plan.budget.max_agent_iterations:
+                    raise ResearchTeamProtocolError('research_repair_protocol_invalid') from exc
+                continue
+            if not replay:
+                self._record(context, agent_id, 'repair', 'decision', decision, iteration)
+            replay = None
+            if budget['must_finish'] and decision.get('action') != 'finish':
+                continue
+            if decision.get('action') in {'search', 'read'}:
+                observations.append(self._tool(context, agent_id, 'repair', agent_id, decision['action'], decision, scope, 8))
+                continue
+            if decision.get('action') != 'finish':
+                continue
+            return self._apply_repair(context, agent_id, draft, review, decision)
+        raise ResearchReviewRejected('research_repair_iteration_budget_exceeded')
+
+    def _repair_decision(self, context, agent_id, draft, review, observations, budget, json_recovery):
+        return self._json(context, 'repair',
                 'You are a NEW repair subagent. Fix only the located review defects, not speculative new requirements. '
                 'You may search/read inside global_files. Return {action:"search",query}, {action:"read",doc_id,locator}, '
                 'or {action:"finish",edits:[{block_id,replacement,claims:[...]}]}. Every changed block needs a fresh complete atomic claim package. '
@@ -532,57 +606,50 @@ class DiscoveryCoordinator(Core):
                  'citation_map': [{'number': c.number, 'doc_id': c.doc_id, 'locator': c.locator,
                                    'evidence_ids': c.evidence_ids} for c in self._repair_citations(context, draft)],
                  'global_files': [f.model_dump() for f in context.plan.source_files], 'observations': observations, 'budget': budget,
-                 'evidence': [e.model_dump(mode='json') for e in self.repository.list_evidence(rid)]})
-            if not replay:
-                self._record(context, agent_id, 'repair', 'decision', decision, iteration)
-            replay = None
-            if budget['must_finish'] and decision.get('action') != 'finish':
-                continue
-            if decision.get('action') in {'search', 'read'}:
-                observations.append(self._tool(context, agent_id, 'repair', agent_id, decision['action'], decision, scope, 8))
-                continue
-            if decision.get('action') != 'finish':
-                continue
-            edits = decision.get('edits', [])
-            allowed = {b for i in review.issues for b in i.block_ids}
-            if not edits or len({e.get('block_id') for e in edits}) != len(edits) or any(e.get('block_id') not in allowed for e in edits):
-                raise ResearchTeamProtocolError('repair_changed_unreviewed_blocks')
-            body = draft.report.markdown
-            source_blocks = self._blocks(body)
-            for edit in sorted(edits, key=lambda e: e['block_id'], reverse=True):
-                replacement = edit.get('replacement')
-                if (not isinstance(replacement, str) or not replacement.strip()
-                        or re.search(r'(?m)^#', replacement)):
-                    raise ResearchTeamProtocolError('research_repair_replacement_invalid')
-                target = source_blocks[edit['block_id']]
-                body = body[:target['start']] + replacement + body[target['end']:]
-            originals = {e.evidence_id: e for e in self.repository.list_evidence(rid)}
-            changed = {e['block_id']: e for e in edits}
-            claims = []
-            delta = 0
-            for old in source_blocks:
-                new_start = old['start'] + delta
-                edit = changed.get(old['block_id'])
-                if edit:
-                    bound = bind_claims(edit.get('claims', []), edit['replacement'], originals,
-                                        namespace=stable_id('repair-claims', agent_id, old['block_id']))
-                    claims.extend(c.model_copy(update={'start': new_start + c.start, 'end': new_start + c.end}) for c in bound)
-                    delta += len(edit['replacement']) - (old['end'] - old['start'])
-                else:
-                    claims.extend(c.model_copy(update={'start': c.start + delta,
-                                                       'end': c.end + delta}) for c in draft.report.atomic_claims
-                                  if old['start'] <= c.start and c.end <= old['end'])
-            validate_positions(body, claims)
-            report = draft.report.model_copy(update={'markdown': body, 'atomic_claims': claims,
-                'citations': self._repair_citations(context, draft), 'revision': draft.revision + 1,
-                'result_status': ResearchResultStatus.DEGRADED if any(c.kind == 'unconfirmed' for c in claims) else draft.report.result_status,
-                'review_status': 'not_reviewed', 'review_id': None, 'coordinator_approved': False})
-            saved = self._draft(context, report, agent_id, draft.draft_id)
-            self._save('agent_result', agent_id, AgentResult(agent_id=agent_id, research_id=rid, role='repair',
-                task_id='repair', status='succeeded', evidence_ids=list(originals)))
-            self.repository.append_event(research_id=rid, event_key='revision:' + saved.draft_id,
-                event_type=ResearchEventType.REPORT_REVISED, stage='repair_report',
-                message=f'Independent repair submitted revision {report.revision}; every changed claim requires fresh review.',
-                payload={'revision': report.revision})
-            return saved
-        raise ResearchReviewRejected('research_repair_iteration_budget_exceeded')
+                 'json_protocol_recovery': json_recovery,
+                 'evidence': [e.model_dump(mode='json') for e in self.repository.list_evidence(context.job.research_id)]})
+
+    def _apply_repair(self, context, agent_id, draft, review, decision):
+        rid = context.job.research_id
+        edits = decision.get('edits', [])
+        allowed = {b for i in review.issues for b in i.block_ids}
+        if not edits or len({e.get('block_id') for e in edits}) != len(edits) or any(e.get('block_id') not in allowed for e in edits):
+            raise ResearchTeamProtocolError('repair_changed_unreviewed_blocks')
+        body = draft.report.markdown
+        source_blocks = self._blocks(body)
+        for edit in sorted(edits, key=lambda e: e['block_id'], reverse=True):
+            replacement = edit.get('replacement')
+            if (not isinstance(replacement, str) or not replacement.strip()
+                    or re.search(r'(?m)^#', replacement)):
+                raise ResearchTeamProtocolError('research_repair_replacement_invalid')
+            target = source_blocks[edit['block_id']]
+            body = body[:target['start']] + replacement + body[target['end']:]
+        originals = {e.evidence_id: e for e in self.repository.list_evidence(rid)}
+        changed = {e['block_id']: e for e in edits}
+        claims = []
+        delta = 0
+        for old in source_blocks:
+            new_start = old['start'] + delta
+            edit = changed.get(old['block_id'])
+            if edit:
+                bound = bind_claims(edit.get('claims', []), edit['replacement'], originals,
+                                    namespace=stable_id('repair-claims', agent_id, old['block_id']))
+                claims.extend(c.model_copy(update={'start': new_start + c.start, 'end': new_start + c.end}) for c in bound)
+                delta += len(edit['replacement']) - (old['end'] - old['start'])
+            else:
+                claims.extend(c.model_copy(update={'start': c.start + delta,
+                                                   'end': c.end + delta}) for c in draft.report.atomic_claims
+                              if old['start'] <= c.start and c.end <= old['end'])
+        validate_positions(body, claims)
+        report = draft.report.model_copy(update={'markdown': body, 'atomic_claims': claims,
+            'citations': self._repair_citations(context, draft), 'revision': draft.revision + 1,
+            'result_status': ResearchResultStatus.DEGRADED if any(c.kind == 'unconfirmed' for c in claims) else draft.report.result_status,
+            'review_status': 'not_reviewed', 'review_id': None, 'coordinator_approved': False})
+        saved = self._draft(context, report, agent_id, draft.draft_id)
+        self._save('agent_result', agent_id, AgentResult(agent_id=agent_id, research_id=rid, role='repair',
+            task_id='repair', status='succeeded', evidence_ids=list(originals)))
+        self.repository.append_event(research_id=rid, event_key='revision:' + saved.draft_id,
+            event_type=ResearchEventType.REPORT_REVISED, stage='repair_report',
+            message=f'Independent repair submitted revision {report.revision}; every changed claim requires fresh review.',
+            payload={'revision': report.revision})
+        return saved

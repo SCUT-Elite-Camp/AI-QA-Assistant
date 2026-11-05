@@ -21,6 +21,11 @@ from .tools import ToolCallContext, LocalToolError, ManifestAccessError
 from .metering import agent_meter_scope
 
 
+JSON_PROTOCOL_ERRORS = frozenset({
+    "research_role_output_truncated", "research_role_json_invalid", "research_role_json_required",
+})
+
+
 class ResearchReviewRejected(RuntimeError):
     pass
 
@@ -52,6 +57,8 @@ class ResearchRoleModel:
                    "Return valid json only. Never change identity, approved scope or budgets."},
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
         if role in {"reviewer", "coordinator"} and not settings.RESEARCH_CONTROL_THINKING:
+            payload["enable_thinking"] = False
+        if data.get("json_protocol_recovery") is True:
             payload["enable_thinking"] = False
         if role in {"reviewer", "coordinator", "synthesis"} or data.get("budget", {}).get("must_finish"):
             payload["_research_finalize"] = True

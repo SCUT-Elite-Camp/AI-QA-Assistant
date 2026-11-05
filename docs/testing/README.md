@@ -11,6 +11,7 @@
 
 | 文档 | 日期与范围 |
 | --- | --- |
+| [Optimization 整合检查 2026-11-05](integration/optimization-consolidation-20261105.md) | 本地/远端 Research 整合、构建和启动竞态修复、全量回归及实际 BFF HTTP 冒烟；真实模型/原生权限验收未完成 |
 | [PR63 整合验收](integration/pr63-integration-acceptance.md) | 2026-10-09 基线、真实权限链路、G1/G2 质量与未完成门槛 |
 | [Optimization 整合检查](integration/optimization-consolidation-20261019.md) | Thinking 与 Research harness 整合、依赖阻断/完整审稿/权重绑定修复、639 项 Agent 和 318 项前端回归 |
 | [Fast 基线](quality/fast-evaluation-20261014.md) | 2026-10-14 当前镜像、冻结问题、原始失败及修复复测 |

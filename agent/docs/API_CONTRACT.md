@@ -522,6 +522,23 @@ the immutable draft `not_passed` and sends corrections to a fresh repair agent.
 Each new revision requires another review and the coordinator's final approval.
 See [team architecture](research_team_architecture.md) for the full state machine.
 
+Reviewer JSON parsing/truncation and verdict-schema failures share one durable
+protocol correction on the same draft (at most two attempts), without consuming a
+report-repair round. Trace steps record `invalid_verdict` (null verdict for parse
+failures) and `audit_verdict`; terminal exhaustion is
+`research_review_protocol_invalid`. Raw issue block IDs must be integers, never
+coerced booleans/strings; issue Evidence IDs must belong to that audit's freshly
+read originals or their server-verified same-source/version/hash aliases.
+Markdown tables require a citation on every data row, including Discovery reports.
+Repair JSON failures count toward the existing decision cap; exhaustion is
+`research_repair_protocol_invalid`. Restart restores saved search locators as
+observations, not evidence, and revalidates/replays a saved finish decision
+without another model call. Token/tool read-check-reserve transactions use
+SQLite `BEGIN IMMEDIATE` across repository connections. This still assumes one
+application dispatcher per Research database; distributed worker leases are not
+provided. Approval, source access/version/hash and exact-revision release gates
+continue to apply.
+
 Additive Plan fields: `source_files: [{doc_id,title,version}]`, `execution_mode`,
 and budget `max_parallel_agents` (default 3), `max_review_rounds` (2 repairs),
 `max_agent_iterations` (8). Existing `/plan` revision requests edit tasks,

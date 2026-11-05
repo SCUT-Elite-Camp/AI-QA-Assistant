@@ -2,6 +2,7 @@ import { definePlugin } from 'nitro'
 import { drainLibraryCleanupJobs } from '../utils/libraryCleanup'
 import { logger } from '../utils/logger'
 import { syncPendingLibraryVersions } from '../utils/library'
+import { initializeDatabase } from '../utils/databaseInitialization'
 
 export default definePlugin((nitroApp) => {
   const configured = Number(process.env.LIBRARY_CLEANUP_POLL_MS || 5000)
@@ -11,6 +12,7 @@ export default definePlugin((nitroApp) => {
     if (running) return
     running = true
     try {
+      await initializeDatabase()
       await drainLibraryCleanupJobs()
       if (process.env.ATTACHMENTS_ENABLED === 'true') await syncPendingLibraryVersions()
     } catch (error) {
