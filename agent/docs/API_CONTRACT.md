@@ -1,5 +1,13 @@
 # API Contract
 
+2026-11-05: the explicit lightweight-server profile uses SQLite/sqlite-vec +
+FTS5 and offline ONNX embeddings. `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false`
+keeps exact answer/source binding but omits MiniCheck; private verification records
+use `method=source_binding_only`, with claim verdicts `not_evaluated`. It does not
+assert semantic entailment. Default verification remains enabled. Public DTOs,
+identity, native access, source version/hash and Reader/release guards are unchanged.
+See [profile configuration](../../docs/access-evidence/lightweight-retrieval.md).
+
 2026-10-22 shared runtime: `MULTI_INSTANCE_ENABLED=true` uses PostgreSQL and
 independent Redis Streams workers. BFF Chat/selection POSTs return 202; clients
 subscribe through authenticated same-origin SSE. Existing Agent request/answer

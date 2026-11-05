@@ -1,5 +1,10 @@
 # 隔离联调运行与复现
 
+2026-11-05：小型 CPU 服务器可选择[轻量检索配置](lightweight-retrieval.md)，在工作站构建
+SQLite/sqlite-vec + FTS5 索引，并复制同一 INT8 ONNX 模型生成查询向量。此方案不启动
+Milvus，不加载神经重排和 MiniCheck；原生权限、版本/hash 与精确引用绑定继续执行。
+真实检索通过不等于模型回答通过，参见[本轮实测记录](../testing/integration/lightweight-retrieval-20261105.md)。
+
 2026-10-22：多实例模式需要额外的 PostgreSQL 显式迁移、Redis 与独立 Worker，不能把下文
 单机 SQLite/dispatcher 配置直接复制到多台机器。请使用[共享运行手册](../scaling/redis-multi-instance-runbook.md)。
 功能默认关闭；[一万连接容量尚未通过](../scaling/redis-multi-instance-implementation-20261022.md)。

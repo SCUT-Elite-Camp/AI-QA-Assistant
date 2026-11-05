@@ -1,5 +1,12 @@
 # Web-Agent Interface Contract
 
+2026-11-05: the opt-in lightweight profile changes enterprise storage/query
+inference to SQLite/sqlite-vec, FTS5 and offline ONNX. Public DTOs are unchanged.
+The server-only `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false` policy records
+`source_binding_only` / `not_evaluated`; native permissions, current versions/hashes,
+exact bindings and source Reader checks still apply. No semantic claim is made.
+See [configuration and deployment](../../docs/access-evidence/lightweight-retrieval.md).
+
 2026-10-23: optional caches store raw BFF Memory, enterprise candidates, hot
 projections and versioned templates/dictionaries. Current identity, ownership,
 permissions and source hashes remain checked; internal DTOs are unchanged.
