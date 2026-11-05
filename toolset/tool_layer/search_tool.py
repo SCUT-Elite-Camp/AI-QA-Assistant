@@ -229,6 +229,16 @@ class SearchTool(BaseTool):
         self._milvus_store = None
         self._bm25_index = None
 
+        vector_backend = os.getenv('VECTOR_STORE_BACKEND', 'milvus')
+        if vector_backend not in {'milvus', 'sqlite_vec'}:
+            raise ValueError('invalid_VECTOR_STORE_BACKEND')
+        if self.backend is None and vector_backend == 'sqlite_vec':
+            from data_persistence.lightweight_index import LightweightIndex
+            from pipeline.indexing.onnx_embedder import configured_embedder
+            if os.getenv('EMBEDDING_PROVIDER') != 'onnx':
+                raise ValueError('sqlite_vec_requires_onnx_embedding')
+            self.backend = LightweightIndex(os.environ['SQLITE_VECTOR_PATH'], configured_embedder(), self.documents_dir)
+
     @property
     def milvus_store(self):
         if self._milvus_store is None:
@@ -553,7 +563,9 @@ class SearchTool(BaseTool):
         for doc_id in sorted(set(ids)):
             if not isinstance(doc_id,str) or any(char in doc_id for char in ('/', '\\', ':')) or doc_id in {'.','..'}:return None
             stamps.append([doc_id,file_stamp(self.documents_dir/f'{doc_id}.json')])
-        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','OPENAI_BASE_URL','RERANK_ENABLED','RERANK_CANDIDATE_K','RAG_CACHE_INDEX_VERSION')}
+        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','OPENAI_BASE_URL','RERANK_ENABLED','RERANK_CANDIDATE_K','RAG_CACHE_INDEX_VERSION','VECTOR_STORE_BACKEND','SQLITE_VECTOR_PATH','ONNX_EMBEDDING_MODEL_PATH')}
+        if os.getenv('VECTOR_STORE_BACKEND') == 'sqlite_vec':
+            config['sqlite_index_stamp'] = file_stamp(Path(os.environ['SQLITE_VECTOR_PATH']))
         return {'actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':self.rrf_k,
                 'catalog':str(self.documents_dir.resolve()),'documents':stamps,'config':config,
                 'bm25':[str(self.bm25_path.resolve()),file_stamp(self.bm25_path)],

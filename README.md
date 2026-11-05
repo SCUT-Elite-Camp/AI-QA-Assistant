@@ -4,6 +4,12 @@
 
 AI-QA-Assistant is a multi-service question-answering application. The web UI, Agent API, retrieval/tooling code, and data services run as separate components.
 
+An opt-in [lightweight retrieval profile](docs/access-evidence/lightweight-retrieval.md)
+uses a workstation-built SQLite/sqlite-vec + FTS5 index and local INT8 ONNX query
+embeddings. It preserves current native access and evidence checks. Neural reranking
+and MiniCheck can be explicitly disabled for that profile; this does not establish
+semantic factual support or repair an unavailable answer-model API.
+
 Browse the [documentation index](docs/README.md) for module guides, current contracts, test reports and archived Q1 specifications.
 
 Current common-integration baseline (2026-10-09): PR #63 (`cdbe02b`) plus access/evidence hardening on `integration/agent-demo-access-evidence`. Start with the [acceptance and handoff](docs/testing/integration/pr63-integration-acceptance.md), [security architecture](docs/access-evidence/access-evidence-architecture.md), [API integration contract](docs/access-evidence/access-evidence-integration.md), and [isolated runtime runbook](docs/access-evidence/access-evidence-runbook.md). These distinguish inherited features, new changes and unresolved quality gates; this is not a production-readiness claim.

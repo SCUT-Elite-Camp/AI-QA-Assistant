@@ -64,8 +64,8 @@ def _build_openai_client():
 def _use_api() -> bool:
     """Use an embedding API only when production configuration explicitly selects it."""
     provider = os.environ.get("EMBEDDING_PROVIDER", "local").strip().lower()
-    if provider not in {"local", "api"}:
-        raise RuntimeError("EMBEDDING_PROVIDER must be 'local' or 'api'")
+    if provider not in {"local", "api", "onnx"}:
+        raise RuntimeError("EMBEDDING_PROVIDER must be 'local', 'api' or 'onnx'")
     return provider == "api"
 
 def _is_model_dir_valid(path_str: str) -> bool:
@@ -156,6 +156,10 @@ def embed_texts(texts: list[str], model: str = "text-embedding-3-small") -> list
     """
     if not texts:
         return []
+
+    if os.environ.get('EMBEDDING_PROVIDER', 'local').strip().lower() == 'onnx':
+        from .onnx_embedder import configured_embedder
+        return configured_embedder().encode(texts)
 
     if _use_api():
         client = _build_openai_client()

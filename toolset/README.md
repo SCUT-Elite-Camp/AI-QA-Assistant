@@ -1,5 +1,13 @@
 # Toolset 工具层
 
+2026-11-05: `VECTOR_STORE_BACKEND=sqlite_vec` selects the separately built,
+read-only SQLite cosine/FTS5 backend. It filters current allowed document IDs
+before each channel's TopK, fuses ranks with RRF and deduplicates channel hits.
+Set `RERANK_ENABLED=false` to avoid loading a cross-encoder. Source identity,
+version/hash and native-permission checks remain mandatory. This is an enterprise
+catalog backend; private-file ingestion still uses its existing backend.
+See [lightweight profile](../docs/access-evidence/lightweight-retrieval.md).
+
 ## 2026-10-16 English semantic reranking
 
 `SearchTool.search` and `search_direct` share a local cross-encoder stage after

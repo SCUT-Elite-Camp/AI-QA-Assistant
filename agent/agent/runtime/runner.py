@@ -186,7 +186,8 @@ class AgentRunner:
                     feedback, rejected = {"kind": "invalid_source_binding", "errors": binding["errors"]}, True
                     continue
                 checked = gate.evaluate(binding, selected, budget=budget)
-                result.verification = {"accepted": checked.accepted, "claims": checked.claims}
+                result.verification = {"accepted": checked.accepted, "claims": checked.claims,
+                                       "method": getattr(checked, 'method', 'minicheck')}
                 if not checked.accepted:
                     feedback, rejected = checked.feedback(binding), True
                     continue

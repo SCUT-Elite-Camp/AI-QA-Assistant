@@ -1,5 +1,10 @@
 # Web / Agent / Toolset 接入契约
 
+2026-11-05：新增显式[轻量检索配置](lightweight-retrieval.md)：SQLite/sqlite-vec +
+FTS5、同一 INT8 ONNX 模型生成文档/查询向量、RRF 融合。用户授权服务器关闭神经重排和
+MiniCheck 时仍执行原生权限、精确引用绑定和版本/hash 检查；`source_binding_only` 不表示
+语义支持已核验。公开 Chat/Reader DTO 不变，默认 Milvus/MiniCheck 配置不变。
+
 2026-10-23：新增可选[数据缓存](../scaling/redis-content-cache.md)，仅缓存原始 Memory、
 企业候选、热投影和静态资源 payload。命中后继续当前归属、原生权限、来源版本/hash 检查；
 内部 Memory DTO 与普通历史快照政策不变。

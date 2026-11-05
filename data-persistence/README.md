@@ -1,5 +1,11 @@
 # Data persistence
 
+The optional [lightweight profile](../docs/access-evidence/lightweight-retrieval.md)
+stores a small read-only enterprise catalog in SQLite/sqlite-vec plus FTS5.
+Its own index schema and embedding fingerprint do not migrate or replace Web
+identity storage or existing Milvus collections. Each search validates the current
+model fingerprint and matched document source version/body hash.
+
 `data_persistence/` stores document/Topic/generated artifacts; `storage/` contains the enterprise vector/document and Wiki storage implementations. These are not anonymous source-serving APIs.
 
 Uploaded originals, evidence, versions, encrypted blobs and parsed snapshots now belong to

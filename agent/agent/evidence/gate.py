@@ -86,6 +86,7 @@ def local_minicheck(path: str):
 class SupportCheck:
     accepted: bool
     claims: list[dict]
+    method: str = 'minicheck'
 
     def feedback(self, binding):
         originals = {item["claim_id"]: item for item in binding["claims"]}
@@ -104,6 +105,12 @@ class EvidenceGate:
         if not binding.get("valid"):
             raise ValueError("valid_binding_required")
         check_model_access()
+        if not settings.CLAIM_SEMANTIC_VERIFICATION_ENABLED:
+            # Explicit server policy: exact source bindings remain mandatory;
+            # no semantic verdict or probability is invented for unchecked claims.
+            claims = [{'claim_id': c['claim_id'], 'verdict': 'not_evaluated'} for c in binding['claims']]
+            check_model_access()
+            return SupportCheck(bool(claims), claims, 'source_binding_only')
         verifier = self.verifier or local_minicheck(settings.MINICHECK_MODEL_PATH)
         claims = verifier.check(binding, evidence, budget)
         if [c["claim_id"] for c in claims] != [c["claim_id"] for c in binding["claims"]]:

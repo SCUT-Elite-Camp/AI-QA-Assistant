@@ -208,12 +208,13 @@ def test_permission_failure_during_retry_never_reaches_next_model():
         CURRENT_ACCESS_GUARD.reset(token)
 
 
-@pytest.mark.parametrize('budget,code',[
-    (RunBudget(10,1,30000,150000,10,60),'thinking_tool_call_budget_exceeded'),
-    (RunBudget(10,5,100,150000,10,60),'thinking_context_budget_exceeded'),
-    (RunBudget(10,5,30000,1,10,60),'thinking_token_reservation_exceeded')])
-def test_all_limits_terminate_without_answer(budget,code):
-    result, _, _, _=run(tool(query='release'),tool(query='other'),budget=budget)
+@pytest.mark.parametrize('budget_args,code',[
+    ((10,1,30000,150000,10,60),'thinking_tool_call_budget_exceeded'),
+    ((10,5,100,150000,10,60),'thinking_context_budget_exceeded'),
+    ((10,5,30000,1,10,60),'thinking_token_reservation_exceeded')])
+def test_all_limits_terminate_without_answer(budget_args,code):
+    # A request clock starts when the case runs, not during suite collection.
+    result, _, _, _=run(tool(query='release'),tool(query='other'),budget=RunBudget(*budget_args))
     assert result.error_code==code and not result.answer
 
 

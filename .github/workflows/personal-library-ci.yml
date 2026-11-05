@@ -10,6 +10,7 @@ on:
       - "frontend/**"
       - "app.py"
       - "requirements.txt"
+      - "requirements-lightweight.txt"
       - ".github/workflows/personal-library-ci.yml"
   push:
     branches: [toolset, optimization]

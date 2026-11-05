@@ -13,6 +13,7 @@
 ## 开发边界
 
 - 2026-10-15 用户选型：断言语义核验仅保留 `lytang/MiniCheck-DeBERTa-v3-Large`。2026-10-19 用户授权 Thinking 在线接入，拒绝后回到同一预算循环；不保留其他核验模型的执行分支或隐式回退。
+- 2026-11-05 用户明确授权轻量服务器通过 `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false` 跳过 MiniCheck；只保留精确来源绑定，记录 `source_binding_only` / `not_evaluated`，不声称完成语义核验。默认配置继续启用 MiniCheck。来源原生权限、版本/hash、引用和释放检查不变。
 
 - Agent 层开发以 `docs/development_guide.md` 为流程准则。
 - 默认只修改 Agent 团队负责范围；用户明确授权全系统整合时，可修复必要跨层契约，并同步上下游文档与测试。
