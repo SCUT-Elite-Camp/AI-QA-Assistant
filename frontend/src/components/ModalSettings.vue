@@ -3,6 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { $fetch } from 'ofetch'
 import { useColorMode } from '@vueuse/core'
 import { useUserSession } from '../composables/useUserSession'
+import { useCsrf } from '../composables/useCsrf'
 
 const props = defineProps<{
   open: boolean
@@ -16,6 +17,7 @@ const activeTab = ref<'general' | 'model' | 'personalization' | 'account'>('gene
 
 const colorMode = useColorMode()
 const { user, clearSession, loggedIn } = useUserSession()
+const { csrf, headerName } = useCsrf()
 const toast = useToast()
 
 // LLM API Config State
@@ -112,6 +114,7 @@ async function testLLMConnection() {
   try {
     const res: any = await $fetch('/api/settings/llm/test', {
       method: 'POST',
+      headers: { [headerName]: csrf() },
       body: {
         llm_api_base: llmConfig.value.llm_api_base,
         llm_api_key: llmConfig.value.llm_api_key || undefined,
@@ -206,6 +209,7 @@ async function saveSettings() {
     if (llmConfig.value.llm_api_base) {
       await $fetch('/api/settings/llm/save', {
         method: 'POST',
+        headers: { [headerName]: csrf() },
         body: {
           llm_api_base: llmConfig.value.llm_api_base,
           llm_api_key: llmConfig.value.llm_api_key || undefined,
