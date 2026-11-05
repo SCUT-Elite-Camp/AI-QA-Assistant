@@ -1,5 +1,10 @@
 # Web-Agent Interface Contract
 
+2026-11-05: shared model settings are administrator-only at the BFF. Test/save
+require an explicit key on provider-host changes; text connection tests reject
+empty responses. Save updates both chat modes and optionally persists through
+`LLM_CONFIG_PATH`. See [configuration](../../docs/access-evidence/model-api-configuration.md).
+
 2026-11-05: the opt-in lightweight profile changes enterprise storage/query
 inference to SQLite/sqlite-vec, FTS5 and offline ONNX. Public DTOs are unchanged.
 The server-only `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false` policy records

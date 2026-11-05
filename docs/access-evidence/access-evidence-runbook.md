@@ -1,5 +1,10 @@
 # 隔离联调运行与复现
 
+2026-11-05：管理员模型 API 配置与服务器可写持久路径见
+[Model API configuration](model-api-configuration.md)。服务器应设置独立
+`LLM_CONFIG_PATH`，避免向只读发布目录写入 `.env`；保存后 Fast/Thinking
+同步使用选定模型。基本连接测试不等于工具调用或回答质量验收。
+
 2026-11-05：小型 CPU 服务器可选择[轻量检索配置](lightweight-retrieval.md)，在工作站构建
 SQLite/sqlite-vec + FTS5 索引，并复制同一 INT8 ONNX 模型生成查询向量。此方案不启动
 Milvus，不加载神经重排和 MiniCheck；原生权限、版本/hash 与精确引用绑定继续执行。

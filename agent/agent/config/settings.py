@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field, model_validator, field_validator
 
 # Load environment variables from .env file
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+from agent.config.llm_store import load_llm_overrides
+load_llm_overrides()
 from data_persistence.shared_layout import configure_shared_layout
 configure_shared_layout()
 

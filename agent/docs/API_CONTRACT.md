@@ -1,5 +1,13 @@
 # API Contract
 
+2026-11-05: `/api/config/llm/test` requires a nonempty Chat Completions text
+response; HTTP 200 alone is insufficient. Changing provider hosts without a new
+key is rejected (422). Save applies the model to Fast and Thinking; persistence
+failure returns 503 before runtime changes. Production can use a private writable
+`LLM_CONFIG_PATH` for restart-persistent allowlisted model overrides.
+The BFF restricts `/api/settings/llm` and its test/save routes to administrators.
+See [operator instructions](../../docs/access-evidence/model-api-configuration.md).
+
 2026-11-05: the explicit lightweight-server profile uses SQLite/sqlite-vec +
 FTS5 and offline ONNX embeddings. `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false`
 keeps exact answer/source binding but omits MiniCheck; private verification records

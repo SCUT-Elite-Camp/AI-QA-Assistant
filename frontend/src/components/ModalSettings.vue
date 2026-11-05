@@ -37,7 +37,7 @@ const testResult = ref<{
 
 const llmConfig = ref({
   llm_api_base: '',
-  llm_model: 'gemini-3.5-flash',
+  llm_model: '',
   llm_api_key: '',
   llm_api_key_masked: '',
   has_api_key: false,
@@ -49,28 +49,28 @@ const presets = [
     name: 'Gemini',
     icon: 'i-lucide-sparkles',
     base: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    model: 'gemini-3.5-flash',
-    proxy: 'http://127.0.0.1:7897',
+    model: '',
+    proxy: '',
   },
   {
     name: 'OpenAI',
     icon: 'i-lucide-bot',
     base: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    proxy: 'http://127.0.0.1:7897',
+    model: '',
+    proxy: '',
   },
   {
-    name: 'Claude',
+    name: 'Groq',
     icon: 'i-lucide-brain',
-    base: 'https://api.anthropic.com/v1',
-    model: 'claude-3-5-sonnet-20241022',
-    proxy: 'http://127.0.0.1:7897',
+    base: 'https://api.groq.com/openai/v1',
+    model: '',
+    proxy: '',
   },
   {
     name: 'DeepSeek',
     icon: 'i-lucide-cpu',
     base: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
+    model: '',
     proxy: '',
   },
 ]
@@ -78,9 +78,9 @@ const presets = [
 function applyPreset(p: typeof presets[0]) {
   llmConfig.value.llm_api_base = p.base
   llmConfig.value.llm_model = p.model
-  if (p.proxy) {
-    llmConfig.value.llm_http_proxy = p.proxy
-  }
+  llmConfig.value.llm_http_proxy = p.proxy
+  llmConfig.value.llm_api_key = ''
+  testResult.value = { tested: false, success: false, latency_ms: 0 }
 }
 
 async function loadLLMConfig() {
@@ -89,7 +89,7 @@ async function loadLLMConfig() {
     if (data && !('error' in data && data.error && !data.llm_api_base)) {
       llmConfig.value = {
         llm_api_base: data.llm_api_base || '',
-        llm_model: data.llm_model || 'gemini-3.5-flash',
+        llm_model: data.llm_model || '',
         llm_api_key: '',
         llm_api_key_masked: data.llm_api_key_masked || '',
         has_api_key: !!data.has_api_key,
@@ -102,8 +102,8 @@ async function loadLLMConfig() {
 }
 
 async function testLLMConnection() {
-  if (!llmConfig.value.llm_api_base) {
-    toast.add({ title: 'Please enter an API Base URL', color: 'error' })
+  if (!llmConfig.value.llm_api_base.trim() || !llmConfig.value.llm_model.trim()) {
+    toast.add({ title: 'Please enter an API Base URL and model name', color: 'error' })
     return
   }
   testingLLM.value = true
@@ -116,7 +116,7 @@ async function testLLMConnection() {
         llm_api_base: llmConfig.value.llm_api_base,
         llm_api_key: llmConfig.value.llm_api_key || undefined,
         llm_model: llmConfig.value.llm_model,
-        llm_http_proxy: llmConfig.value.llm_http_proxy || undefined,
+        llm_http_proxy: llmConfig.value.llm_http_proxy,
       },
     })
 
@@ -374,6 +374,7 @@ const tabs = [
 
             <!-- Tab 2: Model & API -->
             <div v-else-if="activeTab === 'model'" class="space-y-5">
+              <p class="text-xs text-zinc-500">Shared server configuration for Fast and Thinking. Use an OpenAI-compatible Chat Completions endpoint and an exact model ID from your provider. Thinking also requires tool calling; knowledge answers require JSON output. Test Connection checks basic text generation.</p>
               <!-- Quick Presets -->
               <div class="p-4 px-5 bg-zinc-50 dark:bg-zinc-800/40 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <span class="text-xs sm:text-sm font-semibold text-zinc-700 dark:text-zinc-300">Quick Presets</span>
@@ -444,7 +445,7 @@ const tabs = [
                 <input
                   v-model="llmConfig.llm_model"
                   type="text"
-                  placeholder="gemini-3.6-flash"
+                  placeholder="Enter the provider's exact model ID"
                   class="w-full bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 font-mono focus:outline-none focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-500"
                 />
               </div>
@@ -455,7 +456,7 @@ const tabs = [
                 <input
                   v-model="llmConfig.llm_http_proxy"
                   type="text"
-                  placeholder="http://127.0.0.1:7897"
+                  placeholder="Leave empty for the server's normal network connection"
                   class="w-full bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-700 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 font-mono focus:outline-none focus:ring-2 focus:ring-zinc-400 dark:focus:ring-zinc-500"
                 />
               </div>

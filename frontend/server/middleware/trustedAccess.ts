@@ -15,7 +15,7 @@ export default defineHandler(async (event) => {
     || path === '/api/attachments/status') return
   await requireEnabledActor(event)
   if (!['GET', 'HEAD', 'OPTIONS'].includes(event.req.method)) requireCsrf(event)
-  if (path === '/api/metrics' || /^\/api\/documents\/(?:upload|delete|reindex)$/.test(path)) {
+  if (path === '/api/metrics' || /^\/api\/settings\/llm(?:\/|$)/.test(path) || /^\/api\/documents\/(?:upload|delete|reindex)$/.test(path)) {
     await requireAdministrator(event)
   }
 })
