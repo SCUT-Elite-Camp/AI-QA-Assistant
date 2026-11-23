@@ -35,7 +35,7 @@ Fast 用原问题直接检索、程序固定调用工具，再进行一次生成
 - `trace_id` 贯穿 Chat、Runner 与检索工具。
 - `ThinkingPipeline` 准备可信 Memory 与来源范围，进入唯一有预算的 Agent 循环。
   澄清、改写和策略选择均由 Prompt 驱动；独立意图分类器、路由器与完整性生成调用已删除。
-  答案通过片段绑定后由本地 MiniCheck 核验；未通过则在同一预算内继续取证或重新生成。
+  答案通过精确引用绑定和当前来源复核后释放。绑定失败时在同一预算内继续取证或重新生成。
 - CP1 Web `ChatResponse` 字段保持不变。
 - 手动启动、与 Chat 隔离的 Local Deep Research API。
 - SQLite 持久化 Job／Manifest／Plan／Approval／Evidence／Claim／Report，
@@ -62,7 +62,7 @@ Fast 有证据问答的正文经过确定性引用校验后释放，不追加生
 Fast 图片输入要求配置具有多模态能力的 `ANSWER_FAST_MODEL` 并显式开启
 `FAST_MODEL_SUPPORTS_IMAGES=true`（默认 false）；不支持时返回 `unsupported`。
 `FAST_CONTEXT_MAX_CHARS` 默认 12000。图片工具只读取已有解析/OCR及原图，
-不调用独立视觉模型。Thinking 的统一预算及 MiniCheck 失败续答详见[模式契约](docs/chat_mode_contract.md)。
+不调用独立视觉模型。Thinking 的统一预算及绑定失败续答详见[模式契约](docs/chat_mode_contract.md)。
 
 共享契约：
 
@@ -70,7 +70,7 @@ Fast 图片输入要求配置具有多模态能力的 `ANSWER_FAST_MODEL` 并显
 
 2026-10-19 新增独立的[断言核验输入构造](docs/verification_context.md)：
 从有效绑定和同一批 Evidence 构造保留结构、原文位置及 lineage 的输入，超预算明确标记需复核。
-离线入口可用 `--prepare-only` 检查；Thinking 已将该构造器接入在线 MiniCheck，Fast 仍仅校验绑定。
+离线入口可用 `--prepare-only` 检查。Thinking 和 Fast 均使用精确引用绑定，MiniCheck 仅供显式离线验证。
 
 
 ## 开发准则
@@ -198,11 +198,8 @@ THINKING_MAX_MODEL_CALLS=10
 THINKING_MAX_TOOL_CALLS=8
 THINKING_CONTEXT_MAX_CHARS=30000
 THINKING_MAX_RESERVED_TOKENS=150000
-THINKING_MAX_VERIFICATIONS=48
 THINKING_TIMEOUT_SECONDS=180
 MAX_REPEATED_TOOL_CALLS=2
-MINICHECK_MODEL_PATH=data-persistence/models/minicheck
-MINICHECK_CPU_THREADS=4
 
 # 接口共享密钥（必配）：Web 可信端调用 /api/* 业务接口时携带
 # `Authorization: Bearer <AGENT_API_KEY>`。未配置时业务接口返回 503，

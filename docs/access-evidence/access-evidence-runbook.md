@@ -186,11 +186,8 @@ Every section/retry retains current native permission and version/hash checks.
 
 Thinking/auto now send the original question and permitted tools directly to one
 budgeted Agent loop. Prompt-based clarification, rewriting and strategy replace
-separate intent/router/preparation/completeness calls. Grounded answers pass exact
-binding and local MiniCheck before release; rejection feeds the same loop.
-Install local lytang/MiniCheck-DeBERTa-v3-Large weights and configure
-MINICHECK_MODEL_PATH (never commit weights). Missing verification infrastructure
-returns tool_error; rejected drafts never reach JSON/SSE. /ready reports retrieval
-preload only, not successful model/verification acceptance. See the current
-[mode contract](../../agent/docs/chat_mode_contract.md) for all budget settings.
+separate intent/router/preparation/completeness calls. Grounded answers pass exact claim/quote binding and current source checks before
+release. A binding failure feeds the same budgeted loop. Thinking and auto do
+not require MiniCheck weights. /ready reports retrieval preload. See the
+[current mode contract](../../agent/docs/chat_mode_contract.md) for budget settings.
 Historical acceptance reports and scores are unchanged.

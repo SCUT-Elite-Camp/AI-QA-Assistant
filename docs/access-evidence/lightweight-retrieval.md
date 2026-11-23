@@ -1,7 +1,7 @@
 # Lightweight enterprise retrieval
 
 Added 2026-11-05 at the user's request for a small, CPU-only server. The default
-Milvus and MiniCheck configuration remains available. This profile is explicitly
+Milvus retrieval profile remains available. This profile is explicitly
 selected server-side; browsers cannot select a weaker authorization policy.
 
 ## Runtime
@@ -26,12 +26,9 @@ Long chunks retain their full source text, while embedding input is bounded to
 512 tokens, as in the preceding BGE implementation. This remains an English model.
 
 `RERANK_ENABLED=false` leaves the algorithmic retrieval ordering and avoids loading
-the cross-encoder. `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false` explicitly omits
-MiniCheck in Thinking. A valid exact answer/source binding is still required;
-private verification records use `method=source_binding_only` and
-`verdict=not_evaluated`. They do not assert semantic entailment or full factual
-claim extraction. Fast already performs binding checks without MiniCheck.
-The flag defaults to true and malformed boolean configuration fails validation.
+the cross-encoder. Thinking uses exact source binding on every retrieval
+profile without loading MiniCheck. Private records use
+`method=source_binding_only` and `verdict=not_evaluated`.
 
 ## Workstation build
 
@@ -72,7 +69,6 @@ LOCAL_EMBEDDING_MODEL_DIM=384
 ONNX_EMBEDDING_MODEL_PATH=/runtime/models/bge-int8-v1
 ONNX_EMBEDDING_THREADS=1
 RERANK_ENABLED=false
-CLAIM_SEMANTIC_VERIFICATION_ENABLED=false
 SOURCE_ACCESS_MODE=native
 RESEARCH_DEVELOPMENT_MODE=false
 ```

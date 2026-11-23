@@ -1,6 +1,6 @@
 # Fast / Thinking execution contract
 
-Current implementation: 2026-10-19. Each mode owns its flow. Shared source
+Current implementation: 2026-11-05. Each mode owns its flow. Shared source
 selection, Memory, tools, bindings and permissions do not select a mode.
 Omission defaults to Fast; `auto` is a compatibility alias for Thinking.
 Neither mode implicitly creates Research or switches to the other mode.
@@ -40,11 +40,9 @@ flowchart TD
     A -->|insufficient| I[Return insufficient evidence]
     A -->|answer| G[Same model, tools closed, grounded generation]
     G --> B[Exact claim / quote / source binding]
-    B -->|valid| M[Local MiniCheck]
+    B -->|valid| R[Current source + citation checks, release]
     B -->|invalid| F[Private rejection feedback]
-    M -->|unconfirmed| F
     F --> A
-    M -->|supported| R[Current source + citation checks, release]
 ```
 
 - The **first model request** contains the original question, actual permitted
@@ -104,46 +102,24 @@ V5 removes V4's full-character coverage check, which forced presentation prose
 into artificial assertions. Assertion selection/completeness is model-produced,
 not deterministically established by binding: the private report explicitly records
 `claim_completeness=model_selected_not_verified`. Omitted factual assertions cannot
-be ruled out. Thinking MiniCheck checks the declared assertions, not all unmarked
-prose. The Prompt requires every factual assertion to be declared; this requirement
+be ruled out. The Prompt requires every factual assertion to be declared. This requirement
 is not a proven claim-extraction/completeness gate.
 
 Binding records source/answer offsets, identities, versions and hashes. Its
 `valid` means binding integrity; `semantic_validation=not_performed` remains
-accurate for that separate report. Thinking stores MiniCheck results separately.
+accurate for that report. Thinking records `source_binding_only` and `not_evaluated`.
 The full binding/verdict/feedback report remains server-private. Since 2026-10-20,
 accepted display projections are exposed as `answer_claims` (see below); verdicts,
 model feedback and verification inputs are not exposed.
 
-## MiniCheck release and regeneration
+## Binding release and regeneration
 
-- Thinking uses only local `lytang/MiniCheck-DeBERTa-v3-Large`, loaded with
-  `local_files_only=True` and `trust_remote_code=False`. The optional installation
-  `verified.json` manifest is required and checked before weight loading. Its
-  repository identity, weight filename and SHA-256 must match; the loader pins
-  the verified `pytorch_model.bin` or `model.safetensors` format even if both
-  files exist. The offline runner uses the same identity check. Requests never
-  download weights or invoke an external judge API.
-- Only valid bound sources enter the [verification context builder](verification_context.md).
-  It retains headings, table headers, relevant rows, qualifications and source
-  boundaries. Input is `premise + eos_token + claim`; argmax label 1 is supported.
-  No self-evaluation score or evidence-count acceptance rule remains.
-- The complete encoded input must fit 512 tokens. Missing lineage, unavailable
-  text/image context or overlong inputs are **unverified**, not false and not
-  supported. No semantic input is truncated to force a result.
-- Any unconfirmed claim sends private failure/quote feedback to the same Agent
-  loop. The Agent may obtain evidence, correct or remove assertions, regenerate,
-  clarify or abstain. Every replacement undergoes fresh binding and MiniCheck.
-- A classifier rejection is not proof of falsity. The Prompt requires revision
-  against source meaning, not simply wording chosen to please the classifier.
-  MiniCheck is imperfect; it does not establish answer completeness, claim
-  atomicity, source truth or freedom from false acceptances.
-- Exhaustion after an invalid/rejected candidate returns
-  `quality_validation_failed` with no answer or citations. Otherwise execution
-  limits return `agent_limit_reached`. Missing/broken classifier infrastructure
-  returns `tool_error`; there is no unchecked fallback.
-- Fast retains its one-generation binding-only contract. It does not enter
-  MiniCheck regeneration or Thinking's control loop.
+Thinking can use private binding failure feedback within the same budget to
+retrieve more evidence, regenerate or abstain. Every replacement goes through
+fresh binding and current source checks. Exhaustion after an invalid candidate
+returns `quality_validation_failed` without an answer or citations. Fast retains
+its one-generation contract. MiniCheck remains available for explicit
+[offline verification](verification_context.md).
 
 ## Shared Thinking budget
 
@@ -153,12 +129,9 @@ model feedback and verification inputs are not exposed.
 | `THINKING_MAX_TOOL_CALLS` | 8 | Every actual tool execution |
 | `THINKING_CONTEXT_MAX_CHARS` | 30000 | Serialized messages, tools, metadata and feedback |
 | `THINKING_MAX_RESERVED_TOKENS` | 150000 | Conservative UTF-8 byte input allowance + full output allowance + framing per call; not exact provider token usage |
-| `THINKING_MAX_VERIFICATIONS` | 48 | Every claim check, including unverified inputs |
 | `THINKING_TIMEOUT_SECONDS` | 180 | Loop wall-clock allowance; model/tool waits bounded by remaining time |
 | `MAX_REPEATED_TOOL_CALLS` | 2 | Equivalent argument executions before termination |
 | `LLM_MAX_TOKENS` | 2000 | Per-call output allowance; actual environment may override |
-| `MINICHECK_MODEL_PATH` | `data-persistence/models/minicheck` | Local approved model directory |
-| `MINICHECK_CPU_THREADS` | 4 | Local inference threads |
 
 All failed attempts consume allowance. Production Thinking uses one HTTP attempt
 per call and no fallback models; retries must return to the counted loop. Titles
