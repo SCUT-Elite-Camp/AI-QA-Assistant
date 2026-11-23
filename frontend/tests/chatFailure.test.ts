@@ -14,6 +14,7 @@ describe('safe answer failures', () => {
   })
   it('distinguishes daily quota, short limits and unavailable models', () => {
     expect(classifyModelFailure('LLM API 429 free-models-per-day')?.code).toBe('model_daily_quota')
+    expect(publicChatFailure(classifyAgentFailure('llm_error', 'The model rate limit was reached. Please wait a moment and try again.')).status).toBe('model_rate_limit')
     expect(classifyModelFailure('LLM API 429')?.code).toBe('model_rate_limit')
     expect(classifyModelFailure('LLM API 503')?.code).toBe('model_unavailable')
   })

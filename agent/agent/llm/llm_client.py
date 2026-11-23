@@ -1,4 +1,8 @@
 import json
+import math
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import os
 import time
 import requests
@@ -7,10 +11,28 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from agent.config.settings import settings
-from agent.errors.exceptions import LLMError, LLMToolCallValidationError
+from agent.errors.exceptions import LLMError, LLMRateLimitError, LLMRequestTooLarge, LLMToolCallValidationError
 from agent.llm.base import BaseLLM
 from agent.llm.provider_options import apply_provider_options, is_groq, is_openrouter
 from data_persistence.admission import admitted_post
+
+
+def _rate_limit_delay(response) -> float | None:
+    value = getattr(response, "headers", {}).get("Retry-After")
+    if value is None:
+        match = re.search(r"try again in\s+(\d+(?:\.\d+)?)(ms|s)\b", response.text, re.I)
+        if match:
+            return float(match[1]) / (1000 if match[2].lower() == "ms" else 1)
+        return 2.0
+    try:
+        delay = float(value)
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(value)
+            delay = max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return delay if math.isfinite(delay) and delay >= 0 else None
 
 
 class LLMClient(BaseLLM):
@@ -131,7 +153,13 @@ class LLMClient(BaseLLM):
                         if isinstance(error, dict) and error.get("code") == "tool_use_failed":
                             raise LLMToolCallValidationError("Provider rejected the generated tool call.")
 
-                    # If 429 / 503 / 404, retry or try next model
+                    if resp.status_code == 413:
+                        raise LLMRequestTooLarge("LLM API returned status 413")
+
+                    if resp.status_code == 429 and self.attempts_per_model == 1 and len(candidate_models) == 1:
+                        raise LLMRateLimitError(_rate_limit_delay(resp))
+
+                    # Generic multi-attempt clients preserve their transport retry policy.
                     if resp.status_code in (429, 503, 500, 502, 404):
                         last_error = LLMError(f"LLM API returned status {resp.status_code} for {current_model}: {resp.text}")
                         if self.retry_delay_seconds:

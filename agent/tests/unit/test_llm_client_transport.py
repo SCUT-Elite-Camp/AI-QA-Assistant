@@ -288,3 +288,22 @@ def test_openrouter_research_translates_thinking_and_reserves_answer_budget(monk
     assert result['max_tokens'] >= 4096
     assert 'thinking' not in result
     assert payload['max_tokens'] == 1200
+
+
+@pytest.mark.parametrize("headers, body, expected", [
+    ({"Retry-After": "12"}, "provider details", 12.0),
+    ({}, "Please try again in 800ms.", 0.8),
+    ({"Retry-After": "invalid"}, "provider details", None),
+])
+def test_single_attempt_preserves_rate_limit_delay_without_provider_body(monkeypatch, headers, body, expected):
+    from types import SimpleNamespace
+    from agent.errors.exceptions import LLMRateLimitError
+
+    client = LLMClient(fallback_models=(), attempts_per_model=1, retry_delay_seconds=0)
+    monkeypatch.setattr(client._session, "post", lambda *_args, **_kwargs: SimpleNamespace(
+        status_code=429, headers=headers, text=body,
+    ))
+    with pytest.raises(LLMRateLimitError) as exc:
+        PRODUCT_CHAT(client, [{"role": "user", "content": "Question"}])
+    assert exc.value.retry_after == expected
+    assert str(exc.value) == "LLM API returned status 429"

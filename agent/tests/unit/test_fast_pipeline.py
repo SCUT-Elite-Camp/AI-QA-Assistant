@@ -230,3 +230,22 @@ def test_retired_fact_commands_follow_the_normal_model_path(query):
     assert turn.response.answer == "A normal model response."
     assert len(model.calls) == 1
     assert executor.calls == []
+
+
+def test_fast_rejects_an_exact_but_unrelated_source_heading():
+    import json
+
+    class HeadingExecutor(Executor):
+        def execute(self, **kwargs):
+            result = super().execute(**kwargs)
+            result.evidence[0].content = "**Two-stage Vector**"
+            return result
+
+    claim = "Two plus two equals four."
+    model = Model(json.dumps({"answer": claim, "claims": [{
+        "text": claim, "supports": [{"citation_id": 1, "quote": "**Two-stage Vector**"}],
+    }]}))
+    turn, _, _ = run(ChatRequest(query="What is two plus two?"), model=model, executor=HeadingExecutor())
+    assert turn.response.status == "no_relevant_context"
+    assert not turn.response.answer and not turn.response.citations
+    assert len(model.calls) == 1

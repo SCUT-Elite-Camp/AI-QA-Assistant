@@ -25,7 +25,9 @@ the original question → one answer request → binding/citation/source checks 
   computation is separate from generative model calls.
 - Empty required evidence ends without generation. Malformed model output,
   tool calls from the answer model, invalid bindings or citations fail without
-  another generation. Source authorization/version failures remain fail-closed.
+  another generation. Fast abstains when a proposed supporting quote is
+  an unrelated heading or standalone bold label. Source authorization/version failures
+  remain fail-closed.
 - Evidence JSON is buffered and validated before a `token` is released.
   Pure dialogue without evidence can stream provider deltas.
 
@@ -133,8 +135,13 @@ its one-generation contract. MiniCheck remains available for explicit
 | `MAX_REPEATED_TOOL_CALLS` | 2 | Equivalent argument executions before termination |
 | `LLM_MAX_TOKENS` | 2000 | Per-call output allowance; actual environment may override |
 
-All failed attempts consume allowance. Production Thinking uses one HTTP attempt
-per call and no fallback models; retries must return to the counted loop. Titles
+All failed attempts consume allowance. Thinking can retry a rate-limited call
+once using the provider delay (up to 60 seconds and within the remaining run
+budget). The retry repeats the model request, counts against the same budget,
+and rechecks current access. After recovery, later calls carry a smaller source
+view. Persistent limits appear as a rate-limit message.
+If the provider rejects the request size, Thinking reduces the source view up
+to twice. It retains complete excerpts and their original bindings. Titles
 use deterministic question text, with no extra model. Budget counters and
 verdicts are request-local; only immutable model weights/tokenizer are shared.
 Inference and permission checks already in progress are not forcibly interrupted;

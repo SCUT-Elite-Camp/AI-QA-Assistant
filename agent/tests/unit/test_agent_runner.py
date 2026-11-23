@@ -265,3 +265,55 @@ def test_deadline_expiring_during_model_does_not_release_clarification():
     result,model,_,_=run(slow_response,budget=budget)
     assert result.stop_reason==StopReason.POLICY_LIMIT and not result.answer and not result.message
     assert len(model.calls)==1 and result.error_code=='thinking_deadline_exceeded'
+
+
+def test_rate_limited_final_generation_retries_without_replaying_tools(monkeypatch):
+    from agent.errors.exceptions import LLMRateLimitError
+
+    waits = []
+    monkeypatch.setattr("agent.runtime.runner.time.sleep", waits.append)
+    result, model, executor, _ = run(
+        tool(query="release"), '{"action":"answer"}', LLMRateLimitError(3), draft(),
+    )
+    assert result.stop_reason == StopReason.FINAL_ANSWER
+    assert model.calls[-2][:2] == model.calls[-1][:2]
+    assert model.calls[-2][2]["response_format"] == model.calls[-1][2]["response_format"]
+    assert result.budget["model_calls"] == 4
+    assert len(executor.calls) == 1
+    assert waits == [3.25]
+
+
+@pytest.mark.parametrize("delays", [(90,), (1, 1)])
+def test_thinking_reports_rate_limit_after_exhausting_allowed_retry(monkeypatch, delays):
+    from agent.errors.exceptions import LLMRateLimitError
+
+    waits = []
+    monkeypatch.setattr("agent.runtime.runner.time.sleep", waits.append)
+    result, _, _, _ = run(*(LLMRateLimitError(delay) for delay in delays))
+    assert result.stop_reason == StopReason.LLM_ERROR
+    assert result.error_code == "model_rate_limit"
+    assert result.budget["model_calls"] == len(delays)
+    assert len(waits) == len(delays) - 1
+
+
+@pytest.mark.parametrize("status", [413, 429])
+def test_provider_limits_reduce_the_source_view_without_replaying_tools(monkeypatch, status):
+    from agent.errors.exceptions import LLMRateLimitError, LLMRequestTooLarge
+
+    monkeypatch.setattr("agent.runtime.runner.time.sleep", lambda _seconds: None)
+
+    relevant = "The release is planned."
+    large = "Additional release background. " * 150
+    executor = Executor([ToolExecutionResult(tool_call_id="call", tool_name="search_documents",
+                                            success=True, evidence=[evidence(text=relevant), evidence("b", large)])])
+    failure = LLMRequestTooLarge("status 413") if status == 413 else LLMRateLimitError(1)
+    result, model, executor, _ = run(
+        tool(query="release"), failure, '{"action":"answer"}', draft(), executor=executor,
+    )
+    assert result.stop_reason == StopReason.FINAL_ANSWER
+    assert relevant in model.calls[-1][0][-1]["content"]
+    assert "Additional release background." not in model.calls[-1][0][-1]["content"]
+    if status == 429:
+        assert model.calls[1][:2] == model.calls[2][:2]
+    assert len(executor.calls) == 1
+    assert result.budget["model_calls"] == 4

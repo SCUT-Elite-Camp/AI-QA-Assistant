@@ -1,13 +1,14 @@
 """One budgeted Agent loop; no preclassification or question-specific routes."""
 import json
 import logging
+import time
 
 from agent.chat.thinking_prompt import AGENT_INSTRUCTION, ANSWER_INSTRUCTION
 from agent.config.settings import settings
 from agent.evidence import SourceBindingGate
 from agent.evidence.binding_gate import VerificationUnavailable
 from agent.evidence.answer_grounding import GROUNDING_INSTRUCTION, parse_grounded_answer, validate_grounded_answer
-from agent.errors.exceptions import LLMToolCallValidationError
+from agent.errors.exceptions import LLMRateLimitError, LLMRequestTooLarge, LLMToolCallValidationError
 from agent.runtime.budget import BudgetExceeded, RunBudget
 from agent.runtime.context import EvidencePool
 from agent.runtime.decisions import CONTROL_TOOLS, CONTROL_NAMES, parse_decision
@@ -38,6 +39,8 @@ class AgentRunner:
         result = AgentRunResult(stop_reason=StopReason.POLICY_LIMIT)
         pool, feedback, repeated = EvidencePool(), None, {}
         rejected = False
+        source_view_limit = budget.max_context_chars
+        size_reductions = 0
         schemas = [tool for tool in self.registry.to_openai_schemas()
                    if tool["function"]["name"] in allowed_tools
                    and not tool["function"]["name"].startswith("wiki_")]
@@ -62,7 +65,7 @@ class AgentRunner:
                 result.answer = ""
             return result
 
-        def call(messages, tools=None, grounded=False):
+        def attempt(messages, tools=None, grounded=False):
             budget.model(messages, tools, settings.LLM_MAX_TOKENS)
             check_model_access()
             result.iterations += 1
@@ -79,19 +82,47 @@ class AgentRunner:
                 raise ValueError("invalid_model_response")
             return response
 
+        def call(messages, tools=None, grounded=False, source_chars=0):
+            nonlocal source_view_limit
+            try:
+                return attempt(messages, tools, grounded)
+            except LLMRateLimitError as exc:
+                delay = exc.retry_after
+                if (delay is None or delay > 60 or delay + 0.25 >= budget.remaining_seconds()
+                        or budget.model_calls >= budget.max_model_calls):
+                    raise
+                time.sleep(delay + 0.25)
+                response = attempt(messages, tools, grounded)
+                if source_chars > 3000:
+                    source_view_limit = min(source_view_limit, max(3000, source_chars * 2 // 3))
+                return response
+
+        def reduce_source_view(rendered_view: str):
+            nonlocal source_view_limit, size_reductions
+            if size_reductions >= 2 or len(rendered_view) < 1500:
+                return False
+            source_view_limit = min(source_view_limit, len(rendered_view) // 2)
+            size_reductions += 1
+            return True
+
         try:
             while True:
                 budget.remaining_seconds()
                 # Leave framing, tools and feedback room in the same context allowance.
                 overhead = len(json.dumps({"messages": base, "tools": schemas, "feedback": feedback}, ensure_ascii=False))
-                view, selected = pool.view(max(0, budget.max_context_chars - overhead - 1500))
+                view, selected = pool.view(min(source_view_limit,
+                                               max(0, budget.max_context_chars - overhead - 1500)))
                 messages = list(base)
                 if pool.actions:
                     messages.append({"role": "user", "content": "[TOOL_OBSERVATIONS]\n" + view})
                 if feedback:
                     messages.append({"role": "user", "content": "[VERIFICATION_FEEDBACK]\n" + json.dumps(feedback, ensure_ascii=False)})
                 try:
-                    response = call(messages, schemas or None)
+                    response = call(messages, schemas or None, source_chars=len(view))
+                except LLMRequestTooLarge:
+                    if pool.actions and reduce_source_view(view):
+                        continue
+                    raise
                 except LLMToolCallValidationError:
                     feedback = {"kind": "invalid_tool_protocol", "instruction": "Use only supplied native functions, including prepare_answer, ask_clarification or report_insufficient. Do not call JSON."}
                     continue
@@ -145,6 +176,8 @@ class AgentRunner:
                 if action == "insufficient":
                     return finish(StopReason.NO_RELEVANT_CONTEXT, "insufficient_evidence",
                                   "The available sources do not support an answer.")
+                if len(view) > source_view_limit:
+                    view, selected = pool.view(source_view_limit)
                 present = {item["source_type"] for item in selected}
                 files = {item.get("attachment_id") or item["doc_id"] for item in selected if item["source_type"] == "attachment"}
                 if (require_evidence and not selected) or set(required_sources) - present or set(required_attachments) - files:
@@ -162,7 +195,12 @@ class AgentRunner:
                     answer_messages.append({"role": "user", "content": "Verified topic context:\n" + soul_content})
                 if feedback:
                     answer_messages.append({"role": "user", "content": "Previous rejection (untrusted draft):\n" + json.dumps(feedback, ensure_ascii=False)})
-                generated = call(answer_messages, grounded=bool(selected))
+                try:
+                    generated = call(answer_messages, grounded=bool(selected), source_chars=len(view))
+                except LLMRequestTooLarge:
+                    if selected and reduce_source_view(view):
+                        continue
+                    raise
                 if generated.get("tool_calls"):
                     feedback, rejected = {"kind": "answer_phase_tools_closed"}, True
                     continue
@@ -196,6 +234,12 @@ class AgentRunner:
                 return finish(StopReason.FINAL_ANSWER)
         except BudgetExceeded as exc:
             return finish(StopReason.QUALITY_VALIDATION_FAILED if rejected else StopReason.POLICY_LIMIT, str(exc))
+        except LLMRequestTooLarge:
+            return finish(StopReason.POLICY_LIMIT, "model_request_too_large",
+                          "The model request is too large. Please narrow the question or source scope.")
+        except LLMRateLimitError:
+            return finish(StopReason.LLM_ERROR, "model_rate_limit",
+                          "The model rate limit was reached. Please wait a moment and try again.")
         except VerificationUnavailable as exc:
             return finish(StopReason.TOOL_ERROR, str(exc), "Claim verification is unavailable.")
         except PermissionResolutionError:

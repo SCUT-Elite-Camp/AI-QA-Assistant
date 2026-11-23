@@ -21,8 +21,11 @@ export class ChatAnswerFailure extends Error {
   }
 }
 
-export function classifyAgentFailure(status: unknown): ChatAnswerFailure | ChatModelFailure | undefined {
-  if (status === 'llm_error') return new ChatModelFailure('model_unavailable')
+export function classifyAgentFailure(status: unknown, message?: unknown): ChatAnswerFailure | ChatModelFailure | undefined {
+  if (status === 'llm_error') {
+    const limited = message === 'The model rate limit was reached. Please wait a moment and try again.'
+    return new ChatModelFailure(limited ? 'model_rate_limit' : 'model_unavailable')
+  }
   if (status === 'quality_validation_failed' || status === 'retrieval_error' || status === 'tool_error'
     || status === 'agent_limit_reached' || status === 'unsupported') return new ChatAnswerFailure(status)
 }

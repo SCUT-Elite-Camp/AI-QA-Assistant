@@ -217,7 +217,7 @@ export async function executeChatTurn(event: HTTPEvent) {
                 writer.write({ type: 'data-answer-preview', transient: true, data: { messageId: assistantId, delta } } as any)
               }
             } else if (eventType === 'done') {
-              const failure = classifyAgentFailure(data.status)
+              const failure = classifyAgentFailure(data.status, data.message)
               if (failure) throw failure
               provenance = evidenceProvenanceSchema.parse(data.evidence_provenance)
               agentStatus = data.status

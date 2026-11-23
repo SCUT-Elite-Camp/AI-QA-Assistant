@@ -407,7 +407,9 @@ class Agent:
             return response
 
         status, message, stage = self._error_mapping(run_result)
-        if not re.search(r"[\u4e00-\u9fff]", query):
+        if run_result.error_code == "model_rate_limit":
+            message = run_result.message
+        elif not re.search(r"[\u4e00-\u9fff]", query):
             message = {
                 StatusCode.NO_RELEVANT_CONTEXT: "I cannot confirm this from the authorized documents. Please provide the missing evidence or clarify the source scope.",
                 StatusCode.LLM_ERROR: "The model service is temporarily unavailable. Please try again.",

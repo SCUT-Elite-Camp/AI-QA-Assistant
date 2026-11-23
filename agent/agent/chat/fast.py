@@ -191,6 +191,10 @@ class FastPipeline:
             if not draft.claims:
                 return finish(StatusCode.NO_RELEVANT_CONTEXT,
                               message="The available excerpts do not support an answer.", code="model_abstained")
+            if any(self._unrelated_label(claim.text, support.quote)
+                   for claim in draft.claims for support in claim.supports):
+                return finish(StatusCode.NO_RELEVANT_CONTEXT,
+                              message="The available excerpts do not support an answer.", code="unrelated_source_label")
             result.answer_grounding = validate_grounded_answer(draft, evidence)
             if not result.answer_grounding["valid"]:
                 return finish(StatusCode.QUALITY_VALIDATION_FAILED,
@@ -205,6 +209,18 @@ class FastPipeline:
             emit_model_event("citations", [item.model_dump() for item in citations])
             emit_model_event("token", {"content": answer})
         return finish(StatusCode.SUCCESS, answer=answer, citations=citations)
+
+    @staticmethod
+    def _unrelated_label(claim: str, quote: str | None) -> bool:
+        if not quote:
+            return False
+        label = re.fullmatch(r"\*\*([^*\n]+)\*\*|#{1,6}[ \t]+([^\n]+)", quote.strip())
+        if not label:
+            return False
+        words = r"[^\W_]+(?:[-'][^\W_]+)*"
+        label_words = set(re.findall(words, (label[1] or label[2]).casefold()))
+        claim_words = set(re.findall(words, claim.casefold()))
+        return bool(label_words) and label_words.isdisjoint(claim_words)
 
     @staticmethod
     def _bound_evidence(evidence):
@@ -245,6 +261,11 @@ class FastPipeline:
         else:
             system += FAST_GENERAL_RULES
         system = resource('prompt.fast.grounded' if evidence else 'prompt.fast.general',system)
+        if evidence:
+            system += ("\nBefore writing the answer, check whether the source quotes establish the requested "
+                       "facts. Shared words, headings and table labels alone do not establish a fact. "
+                       "If none of the excerpts answers the question, return the empty answer/claims JSON "
+                       "even if you know the answer from elsewhere.")
         references = [{"citation_id": i, "title": item.title, "content": item.content}
                       for i, item in enumerate(evidence, 1)]
         text = ("Authorized reference context (each content belongs only to its citation_id):\n"
