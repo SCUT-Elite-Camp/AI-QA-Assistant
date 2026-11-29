@@ -36,6 +36,11 @@ def apply_provider_options(payload: dict, api_base: str) -> dict:
         # Reasoning options, when explicitly configured, use its native schema.
         return {key: value for key, value in payload.items()
                 if key not in {'enable_thinking', 'thinking', 'thinking_budget'}}
+    if urlsplit(api_base).hostname == 'api.chatanywhere.tech':
+        # ChatAnywhere rejects these reasoning extensions on its OpenAI-compatible
+        # endpoint; omit them and use its default reasoning behavior.
+        return {key: value for key, value in payload.items()
+                if key not in {'enable_thinking', 'thinking', 'thinking_budget'}}
     if not is_openrouter(api_base):
         return payload
 
