@@ -36,6 +36,7 @@ import { extractAttachmentSelection } from '../../../shared/utils/attachmentPart
 import { knowledgeBaseRetrievalEnabled } from '../../../shared/utils/chatRetrieval'
 import { chatExplorationMode } from '../../../shared/utils/chatExploration'
 import { createSmoothAnswer, type SmoothAnswerView } from '../../utils/smoothAnswer'
+import { consumeInitialChatSubmission } from '../../utils/initialChatSubmission'
 
 const route = useRoute<'/chat/[id]'>()
 const router = useRouter()
@@ -553,13 +554,15 @@ function handleGlobalMouseDown(e: MouseEvent) {
 
 onMounted(async () => {
   document.addEventListener('mousedown', handleGlobalMouseDown)
+  // Consume before any await, including reconnect, so a remount cannot replay it.
+  const initialSubmission = consumeInitialChatSubmission(activeChatId.value)
 
   if(runtimeConfiguration.enabled){
     const active=await $fetch<{run_id:string|null}>(`/api/chats/${activeChatId.value}/runs/active`).catch(()=>null)
     if(active?.run_id){await chat.resumeStream();return}
   }
 
-  if (isOwner.value && data?.messages?.length === 1 && data.messages[0]?.role === 'user') {
+  if (initialSubmission && isOwner.value && data?.messages?.length === 1 && data.messages[0]?.role === 'user') {
     chat.regenerate()
   }
 })
@@ -775,8 +778,7 @@ onBeforeUnmount(() => {
               class="pt-(--ui-header-height) pb-4 sm:pb-6 w-full"
             >
               <template #indicator>
-                <ProgressIndicator :status="chat.status" :messages="chat.messages" />
-                <p v-if="runtimeStage && isResponding" class="text-xs text-muted mt-2" aria-live="polite">{{ runtimeStage }}</p>
+                <ProgressIndicator :status="chat.status" :messages="chat.messages" :stage="runtimeStage" />
               </template>
 
               <template #content="{ message }">
@@ -811,6 +813,10 @@ onBeforeUnmount(() => {
                 />
               </template>
             </UChatMessages>
+            <div v-if="isOwner && !isResponding && chat.messages.length === 1 && chat.messages[0]?.role === 'user'" class="flex items-center gap-3 text-sm text-muted">
+              <span>No answer was saved for this question.</span>
+              <UButton variant="soft" @click="chat.regenerate()">Retry answer</UButton>
+            </div>
 
             <!-- Compact selection actions -->
             <div

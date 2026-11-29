@@ -1,0 +1,69 @@
+# Merge with docker-compose.yml; reuse its network and existing Milvus volumes.
+services:
+  agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.agent
+    env_file: .env
+    environment:
+      WEB_SQLITE_PATH: /runtime/web/sqlite.db
+      AI_QA_DATA_DIR: ${KNOWLEDGE_DATA_DIR:-/runtime/data}
+      RESEARCH_DOCUMENTS_DIR: ${KNOWLEDGE_DATA_DIR:-/runtime/data}/documents
+      BM25_INDEX_PATH: ${KNOWLEDGE_DATA_DIR:-/runtime/data}/bm25_index.pkl
+      TOPICS_DATA_DIR: /runtime/data/topics
+      RESEARCH_DATABASE_PATH: /runtime/data/research_jobs.db
+      RESEARCH_CHECKPOINT_PATH: /runtime/data/research_checkpoints.db
+      ATTACHMENT_DATA_DIR: /runtime/data/attachments
+      WIKI_DB_PATH: /runtime/data/wiki.sqlite3
+      LOG_FILE: /runtime/data/logs/agent.log
+      MILVUS_HOST: milvus-standalone
+      MILVUS_PORT: "19530"
+      MILVUS_COLLECTION: ${KNOWLEDGE_MILVUS_COLLECTION:-doc_chunks}
+      SECTION_MILVUS_COLLECTION: ${KNOWLEDGE_SECTION_COLLECTION:-document_sections_bgem3}
+      VECTOR_STORE_BACKEND: milvus
+      RERANK_MODEL_PATH: /models/ms-marco-MiniLM-L6-v2
+      MINICHECK_MODEL_PATH: /models/minicheck
+    volumes:
+      - ./frontend/.data:/runtime/web
+      - ./data-persistence/data:/runtime/data
+      - ./data-persistence/models:/models:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      milvus-standalone:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+    env_file: frontend/.env
+    environment:
+      AGENT_BASE_URL: http://agent:8000
+      TURSO_DATABASE_URL: file:/runtime/web/sqlite.db
+      TOPICS_DATA_DIR: /runtime/data/topics
+      # Local development only; public Host names are rejected by the adapter.
+      LOCAL_DOCKER_DEV_PROXY: "true"
+      ALLOW_DEV_LOGIN: "true"
+    volumes:
+      - ./frontend/.data:/runtime/web
+      - ./data-persistence/data:/runtime/data
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      agent:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web-migrate:
+    profiles: [maintenance]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+      target: migrate
+    env_file: frontend/.env
+    environment:
+      TURSO_DATABASE_URL: file:/runtime/web/sqlite.db
+    volumes:
+      - ./frontend/.data:/runtime/web

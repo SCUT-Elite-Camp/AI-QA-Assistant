@@ -1,41 +1,60 @@
-FROM python:3.11-slim
-
-WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    gcc \
-    g++ \
+# Build from the repository root.
+FROM python:3.11-slim-bookworm AS dependencies
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ \
     && rm -rf /var/lib/apt/lists/*
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+COPY requirements.txt ./
+# Linux ARM wheels on PyPI may include NVIDIA dependencies; use CPU wheels.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+    'torch>=2.5,<2.13' 'torchvision>=0.20,<0.28'
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy requirements and install
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/ || \
-    pip install --no-cache-dir -r requirements.txt
-
-# Copy codebase
-COPY agent/ ./agent/
-COPY toolset/ ./toolset/
-COPY data-pipeline/ ./data-pipeline/
-COPY data-persistence/ ./data-persistence/
-COPY scripts/ ./scripts/
-COPY docker/entrypoint-agent.sh /app/entrypoint.sh
-
-RUN chmod +x /app/entrypoint.sh
-
-# Configure paths
-ENV PYTHONPATH="/app:/app/agent:/app/data-pipeline:/app/data-persistence:/app/toolset"
-ENV DISABLE_SYMLINKS_WARNING=1
-ENV LOCAL_EMBEDDING_MODEL_PATH="/app/data-persistence/models/bge-small-en-v1.5"
-ENV MILVUS_HOST="milvus-standalone"
-ENV MILVUS_PORT="19530"
-
-WORKDIR /app/agent
-
+FROM python:3.11-slim-bookworm AS runtime
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 libgl1 libglib2.0-0 tesseract-ocr tesseract-ocr-eng \
+    tesseract-ocr-chi-sim poppler-utils libreoffice-writer \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 app && useradd --uid 1000 --gid app --create-home app
+COPY --from=dependencies /opt/venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app:/app/agent:/app/data-pipeline:/app/data-persistence:/app/toolset \
+    DEBUG=false \
+    EMBEDDING_PROVIDER=api \
+    MILVUS_HOST=milvus-standalone \
+    MILVUS_PORT=19530 \
+    AI_QA_DATA_DIR=/runtime/data \
+    RESEARCH_DOCUMENTS_DIR=/runtime/data/documents \
+    BM25_INDEX_PATH=/runtime/data/bm25_index.pkl \
+    WEB_SQLITE_PATH=/runtime/web/sqlite.db \
+    TOPICS_DATA_DIR=/runtime/topics \
+    RESEARCH_DATABASE_PATH=/runtime/research/jobs.db \
+    RESEARCH_CHECKPOINT_PATH=/runtime/research/checkpoints.db \
+    ATTACHMENT_DATA_DIR=/runtime/private \
+    WIKI_DB_PATH=/runtime/data/wiki.sqlite3 \
+    LOCAL_EMBEDDING_MODEL_PATH=/models/bge-small-en-v1.5 \
+    RERANK_MODEL_PATH=/models/ms-marco-MiniLM-L6-v2 \
+    MINICHECK_MODEL_PATH=/models/minicheck \
+    HF_HOME=/home/app/.cache/huggingface \
+    LOG_FILE=/runtime/logs/agent.log
+COPY --chown=app:app requirements.txt app.py ./
+COPY --chown=app:app agent/ ./agent/
+COPY --chown=app:app toolset/ ./toolset/
+COPY --chown=app:app data-pipeline/ ./data-pipeline/
+COPY --chown=app:app data-persistence/ ./data-persistence/
+COPY --chown=app:app docker/entrypoint-agent.sh /app/entrypoint-agent.sh
+RUN mkdir -p /runtime/data/documents /runtime/web /runtime/topics \
+    /runtime/research /runtime/private /runtime/logs /models \
+    && chown -R app:app /runtime /models \
+    && chmod +x /app/entrypoint-agent.sh
+USER app
 EXPOSE 8000
-
-HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
-  CMD curl -f http://127.0.0.1:8000/health || exit 1
-
-ENTRYPOINT ["/app/entrypoint.sh"]
+# Liveness only; inspect /ready separately for retrieval readiness.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=4)"
+ENTRYPOINT ["/app/entrypoint-agent.sh"]
+CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

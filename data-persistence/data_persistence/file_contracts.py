@@ -9,7 +9,7 @@ class EvidenceCorrection(BaseModel):
     actor_id: str = Field(min_length=1, max_length=128)
 
 
-_QUERY_VECTOR_DIM = int(os.getenv("LOCAL_EMBEDDING_MODEL_DIM", "1024"))
+_QUERY_VECTOR_DIM = int(os.getenv("EMBEDDING_DIM", os.getenv("LOCAL_EMBEDDING_MODEL_DIM", "1024")))
 if not 1 <= _QUERY_VECTOR_DIM <= 65536:
     raise ValueError("invalid_embedding_dimension")
 

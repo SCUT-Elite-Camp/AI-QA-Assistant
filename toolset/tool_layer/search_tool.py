@@ -563,7 +563,7 @@ class SearchTool(BaseTool):
         for doc_id in sorted(set(ids)):
             if not isinstance(doc_id,str) or any(char in doc_id for char in ('/', '\\', ':')) or doc_id in {'.','..'}:return None
             stamps.append([doc_id,file_stamp(self.documents_dir/f'{doc_id}.json')])
-        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','OPENAI_BASE_URL','RERANK_ENABLED','RERANK_CANDIDATE_K','RAG_CACHE_INDEX_VERSION','VECTOR_STORE_BACKEND','SQLITE_VECTOR_PATH','ONNX_EMBEDDING_MODEL_PATH')}
+        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','EMBEDDING_MODEL','EMBEDDING_DIM','EMBEDDING_DIMENSION','OPENAI_BASE_URL','LLM_API_BASE','RERANK_ENABLED','RERANK_CANDIDATE_K','RAG_CACHE_INDEX_VERSION','VECTOR_STORE_BACKEND','SQLITE_VECTOR_PATH','ONNX_EMBEDDING_MODEL_PATH')}
         if os.getenv('VECTOR_STORE_BACKEND') == 'sqlite_vec':
             config['sqlite_index_stamp'] = file_stamp(Path(os.environ['SQLITE_VECTOR_PATH']))
         return {'actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':self.rrf_k,

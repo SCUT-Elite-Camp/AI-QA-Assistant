@@ -17,6 +17,10 @@
 - Per the user's 2026-11-05 lightweight-server policy, enterprise retrieval may use SQLite/sqlite-vec + FTS5 with matching local INT8 ONNX document/query embeddings. This profile explicitly disables neural reranking and MiniCheck; exact source binding and current native ACL/version/hash checks remain required. Binding-only acceptance is not semantic verification. Keep the default Milvus/MiniCheck profile compatible, and label actual lightweight retrieval acceptance separately from full model/product acceptance.
 - Tests may inject fake transports/models. Real acceptance must use the actual model, embedding/Milvus, parser, BFF session/CSRF and native permissions. Attachment malware scanning was removed at the user's explicit request on 2026-10-12.
 
+## Explicit current UAT sharing exception
+
+- On 2026-11-25 the user explicitly authorized the twelve allowlisted GitHub accounts to share the current 64-document imported corpus while individual Confluence permissions are deferred. This deployment uses `SOURCE_ACCESS_MODE=approved_snapshot` with explicit per-user local file grants. This is a declared shared snapshot, not impersonation of the connector owner or proof of per-user native permissions. Preserve independent sessions/chat ownership, local ACL, active-source and version/hash/evidence checks. Future documents are not automatically shared. Restore native mode only when the per-person configuration is ready or the user requests it.
+
 ## State and runtime
 
 - Web migration `0015_evidence_lineage.sql` adds lineage to chats/topics/memory snapshots/facts; message lineage lives in `parts`. Attachment Store/Web bind `chat_id`/`topic_id`. Attachment expiry is epoch seconds, not milliseconds.

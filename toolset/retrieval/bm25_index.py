@@ -4,6 +4,7 @@ import json
 import os
 import pickle
 import tempfile
+from urllib.parse import unquote_plus
 
 from rank_bm25 import BM25Okapi
 from retrieval.english_analyzer import EnglishAnalyzer
@@ -70,7 +71,10 @@ class BM25Index:
                     "last_updated": data.get("last_updated", ""),
                     "source_url": data.get("source_url", ""),
                 })
-                corpus_texts.append(index_text)
+                # Exported titles encode spaces/dates with '+' and '_'. Index
+                # this metadata too, while returning untouched source passages.
+                title = unquote_plus(str(data.get('title', ''))).replace('_', ' ')
+                corpus_texts.append(f'{title}\n{index_text}')
 
         if not corpus_texts:
             print("No document chunks found; BM25 is empty")

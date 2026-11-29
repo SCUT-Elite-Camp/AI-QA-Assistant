@@ -45,12 +45,12 @@ def _is_offline_mode() -> bool:
 # ─── 客户端构建 ──────────────────────────────────────────
 
 def _build_openai_client():
-    """根据环境变量构建 OpenAI 兼容客户端"""
+    """Build an OpenAI-compatible client from embedding or shared LLM settings."""
     from openai import OpenAI
-    api_key = os.environ.get("OPENAI_API_KEY")
-    base_url = os.environ.get("OPENAI_BASE_URL")
+    api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_API_KEY")
+    base_url = os.environ.get("OPENAI_BASE_URL") or os.environ.get("LLM_API_BASE")
     if not api_key:
-        raise RuntimeError("环境变量 OPENAI_API_KEY 未设置")
+        raise RuntimeError("Set OPENAI_API_KEY or LLM_API_KEY for API embeddings")
 
     kwargs = {"api_key": api_key}
     if base_url:
@@ -141,18 +141,19 @@ def _get_local_model():
 
 # ─── 公共接口 ────────────────────────────────────────────
 
-def embed_texts(texts: list[str], model: str = "text-embedding-3-small") -> list[list[float]]:
+def embed_texts(texts: list[str], model: str | None = None) -> list[list[float]]:
     """
     批量文本向量化。
 
-    默认使用本地 BGE-M3。仅当 EMBEDDING_PROVIDER=api 时使用兼容接口。
+    EMBEDDING_PROVIDER=api uses the configured OpenAI-compatible embeddings API;
+    otherwise the configured local BGE model is used.
 
     Args:
         texts: 待向量化的文本列表
-        model: 嵌入模型名称（仅 API 模式使用，本地模式忽略）
+        model: Embedding model name (API mode only; local mode ignores it).
 
     Returns:
-        向量列表；本地 BGE-M3 默认输出 1024 维归一化向量
+        Vector list. API mode may request EMBEDDING_DIM to match the index.
     """
     if not texts:
         return []
@@ -163,8 +164,26 @@ def embed_texts(texts: list[str], model: str = "text-embedding-3-small") -> list
 
     if _use_api():
         client = _build_openai_client()
-        response = client.embeddings.create(model=model, input=texts)
-        return [item.embedding for item in response.data]
+        model_name = (model or os.environ.get("EMBEDDING_MODEL") or "text-embedding-3-small").strip()
+        if not model_name:
+            raise RuntimeError("EMBEDDING_MODEL must not be empty")
+        request = {"model": model_name, "input": texts}
+        configured_dimension = os.environ.get("EMBEDDING_DIM") or os.environ.get("EMBEDDING_DIMENSION")
+        if configured_dimension:
+            try:
+                dimension = int(configured_dimension)
+            except ValueError as exc:
+                raise RuntimeError("EMBEDDING_DIMENSION must be a positive integer") from exc
+            if dimension <= 0:
+                raise RuntimeError("EMBEDDING_DIMENSION must be a positive integer")
+            request["dimensions"] = dimension
+        vectors = [item.embedding for item in client.embeddings.create(**request).data]
+        if configured_dimension and any(len(vector) != dimension for vector in vectors):
+            actual = sorted({len(vector) for vector in vectors})
+            raise RuntimeError(
+                f"Embedding API returned dimensions {actual}; configured dimension is {dimension}"
+            )
+        return vectors
     else:
         local_model = _get_local_model()
         result = local_model.encode(

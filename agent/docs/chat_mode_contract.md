@@ -5,6 +5,21 @@ selection, Memory, tools, bindings and permissions do not select a mode.
 Omission defaults to Fast; `auto` is a compatibility alias for Thinking.
 Neither mode implicitly creates Research or switches to the other mode.
 
+2026-11-23 local Docker regression: Thinking source projection now fits the actual
+JSON-serialized model request, including nested escaping. Recent search excerpts
+take priority over older full reads; a later explicit full read takes priority
+again. Whole source text, reference identity and release checks are preserved.
+BM25 now indexes decoded document titles as well as chunk text; existing indexes
+need an explicit local rebuild, without changing authoritative source bodies.
+Budget/context tests and BM25 tests passed. The July 13 presentation-duration
+case remains NOT PASSED end to end: model quotes repair the legacy source's
+`cu` + line break + `t` into `cut`, violating exact binding. The recorded raw
+`.doc` under `data-persistence/data/raws/` is absent from this checkout. Obtain
+the original export and reparse through the pipeline; do not disable validation
+or mark a failed answer successful. Generic prompt-only experiments did not
+resolve this and were not retained. Default Thinking also still requires the
+separately installed MiniCheck weights. No broad answer-quality acceptance is claimed.
+
 ## Fast
 
 Identity/source checks → trusted Memory → deterministic source/file tools using
@@ -208,3 +223,14 @@ marked. A dialog shows each quote and source document title; opening the full
 source uses the message-bound Reader with current source permissions/version/hash
 checks. Stored quotes/titles are saved snapshots under the existing history
 ownership/membership policy, not positive grants or fresh Reader evidence.
+
+
+2026-11-25 follow-up: fresh native Confluence export and strict ingestion into a
+separate collection replaced the active legacy projections. In the normal Web
+Fast path, the same July 13 regression now passed and returned **30 minutes or
+less** with a citation, matching current upstream page version 3. The legacy
+9-minute expected answer is historical and must not be used for this revision.
+64 project pages, 1,276 chunks and 1536-dimensional API embeddings were validated;
+10 `[Eval KB]` pages were excluded. Native read checks passed for all 64 pages.
+Earlier failures above remain the record for the old input/version. This single
+repair-informed regression is not general quality or Thinking acceptance.

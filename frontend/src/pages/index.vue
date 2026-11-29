@@ -12,6 +12,7 @@ import AttachmentTray from '../components/chat/AttachmentTray.vue'
 import ResearchModeNotice from '../components/research/ResearchModeNotice.vue'
 import { useResearchLaunch } from '../composables/useResearchLaunch'
 import { useAdaptiveComposer } from '../composables/useAdaptiveComposer'
+import { markInitialChatSubmission } from '../utils/initialChatSubmission'
 
 const { fetchChats } = useChats()
 const { csrf, headerName } = useCsrf()
@@ -40,7 +41,7 @@ function getStoredWeightMode(): 'thinking' | 'auto' | 'fast' {
     const saved = localStorage.getItem('preferred_weight_mode')
     if (saved === 'fast' || saved === 'auto' || saved === 'thinking') return saved
   }
-  return 'thinking'
+  return 'fast'
 }
 
 const currentWeightMode = ref<'thinking' | 'auto' | 'fast'>(getStoredWeightMode())
@@ -101,6 +102,7 @@ async function createChat(prompt: string) {
       input.value = ''
       attachmentTray.value?.resetAfterSend()
       void fetchChats()
+      markInitialChatSubmission(chat.id)
       await router.push(`/chat/${chat.id}`)
     }
   } catch (e: unknown) {
@@ -183,6 +185,10 @@ const plusMenuItems = computed(() => [
     <template #body>
       <div class="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 w-full h-full min-h-0">
         <div class="w-full max-w-3xl flex flex-col items-center gap-8 sm:gap-9">
+          <div v-if="!user" class="text-center space-y-3">
+            <p class="text-muted">Sign in to ask questions and access your conversations.</p>
+            <a href="/auth/github" class="inline-flex items-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-inverted">Sign in with GitHub</a>
+          </div>
           <!-- Hero Title in Literata -->
           <h1 class="text-3xl sm:text-4xl text-highlighted font-medium font-display tracking-tight select-none text-center">
             {{ greeting }}

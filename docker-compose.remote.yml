@@ -1,0 +1,28 @@
+# Use only after GitHub login and source permissions are configured.
+# docker compose -f docker-compose.yml -f docker-compose.apps.yml -f docker-compose.remote.yml ...
+services:
+  web:
+    environment:
+      LOCAL_DOCKER_DEV_PROXY: "false"
+      ALLOW_DEV_LOGIN: "false"
+      SESSION_COOKIE_SECURE: "true"
+      APP_PUBLIC_URL: "https://snowstorm-hasty-affluent.ngrok-free.dev"
+    # The host port remains bound to 127.0.0.1 through docker-compose.apps.yml.
+    # ngrok forwards only this Web port; Agent and databases remain private.
+
+  ngrok:
+    image: ngrok/ngrok@sha256:ff3b5c3674432d14a786349908b7bdf28ee56c25662637afcbe7180d471993ef
+    env_file: .env.ngrok
+    command:
+      - http
+      - http://web:3000
+      - --url
+      - https://snowstorm-hasty-affluent.ngrok-free.dev
+      - --log
+      - stdout
+      - --log-format
+      - json
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped

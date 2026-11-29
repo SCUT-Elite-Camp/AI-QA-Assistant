@@ -1,31 +1,33 @@
-FROM node:20-alpine
+# Build from the repository root.
+FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS build
+WORKDIR /app/frontend
+RUN npm install --global pnpm@10
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY frontend/ ./
+ENV NITRO_PRESET=node_server
+RUN pnpm build
 
-WORKDIR /app
+# Explicit one-off migration image. Build with --target migrate.
+FROM build AS migrate
+ENV NODE_ENV=production
+RUN mkdir -p /runtime/web /runtime/topics && chown -R node:node /runtime
+USER node
+CMD ["node", "scripts/migrate-local-db.mjs"]
 
-# Install pnpm 9 via fast registry
-RUN npm install -g pnpm@9 --registry=https://registry.npmmirror.com
-RUN pnpm config set registry https://registry.npmmirror.com
-
-# Copy manifests
-COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-
-# Install dependencies in container
-RUN pnpm install --frozen-lockfile || pnpm install
-
-# Copy source
-COPY web/ ./
-
-# Prepare local data directory
-RUN mkdir -p .data
-
-ENV HOST=0.0.0.0
-ENV PORT=3000
-ENV AGENT_BASE_URL="http://agent:8000"
-ENV TURSO_DATABASE_URL="file:/app/.data/sqlite.db"
-
+FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS runtime
+WORKDIR /app/frontend
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=3000 \
+    AGENT_BASE_URL=http://agent:8000 \
+    TURSO_DATABASE_URL=file:/runtime/web/sqlite.db \
+    TOPICS_DATA_DIR=/runtime/topics
+COPY --from=build --chown=node:node /app/frontend/.output/ ./.output/
+COPY --chown=node:node docker/start-web.mjs ./start-web.mjs
+RUN mkdir -p /runtime/web /runtime/topics && chown -R node:node /runtime
+USER node
 EXPOSE 3000
-
-HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=5 \
-  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/ || exit 1
-
-CMD ["pnpm", "run", "dev", "--host", "0.0.0.0", "--port", "3000"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "start-web.mjs"]

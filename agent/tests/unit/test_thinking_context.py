@@ -40,3 +40,21 @@ def test_relative_minicheck_path_resolves_against_project_root():
     settings=Settings(MINICHECK_MODEL_PATH='data-persistence/models/minicheck')
     path=Path(settings.MINICHECK_MODEL_PATH)
     assert path.is_absolute() and path.parts[-3:]==('data-persistence','models','minicheck')
+
+
+def test_recent_search_evidence_is_not_starved_by_older_full_document_reads():
+    pool=EvidencePool()
+    old=evidence(text='Background. '*120)
+    relevant=evidence('b', 'The presentation must be nine minutes or less.')
+    pool.add('get_document',{'doc_ids':['a','b']},ToolExecutionResult(
+        tool_call_id='read',tool_name='get_document',success=True,evidence=[old,relevant],
+        data={'documents':[{'doc_id':'a','content':old.content},
+                           {'doc_id':'b','content':relevant.content}]}))
+    pool.add('search_documents',{'query':'presentation duration'},ToolExecutionResult(
+        tool_call_id='search',tool_name='search_documents',success=True,evidence=[relevant]))
+    view,selected=pool.view(2000)
+    payload=json.loads(view)
+    assert selected[0]['doc_id']=='b'
+    assert payload['excerpts'][0]['content']==relevant.content
+    assert all(doc['doc_id']!='b' for doc in payload['documents'])
+    assert len(pool.evidence)==2

@@ -84,12 +84,22 @@ class AgentRunner:
                 budget.remaining_seconds()
                 # Leave framing, tools and feedback room in the same context allowance.
                 overhead = len(json.dumps({"messages": base, "tools": schemas, "feedback": feedback}, ensure_ascii=False))
-                view, selected = pool.view(max(0, budget.max_context_chars - overhead - 1500))
-                messages = list(base)
-                if pool.actions:
-                    messages.append({"role": "user", "content": "[TOOL_OBSERVATIONS]\n" + view})
-                if feedback:
-                    messages.append({"role": "user", "content": "[VERIFICATION_FEEDBACK]\n" + json.dumps(feedback, ensure_ascii=False)})
+                view_chars = max(0, budget.max_context_chars - overhead - 1500)
+                while True:
+                    view, selected = pool.view(view_chars)
+                    messages = list(base)
+                    if pool.actions:
+                        messages.append({"role": "user", "content": "[TOOL_OBSERVATIONS]\n" + view})
+                    if feedback:
+                        messages.append({"role": "user", "content": "[VERIFICATION_FEEDBACK]\n" + json.dumps(feedback, ensure_ascii=False)})
+                    # The view is JSON nested inside a message string. Its quotes,
+                    # newlines and backslashes expand when the request is encoded.
+                    # Fit the actual request, preserving whole evidence excerpts.
+                    size = len(json.dumps({"messages": messages, "tools": schemas or []}, ensure_ascii=False))
+                    overflow = size - budget.max_context_chars
+                    if overflow <= 0 or view_chars == 0:
+                        break
+                    view_chars = max(0, view_chars - overflow - 16)
                 try:
                     response = call(messages, schemas or None)
                 except LLMToolCallValidationError:

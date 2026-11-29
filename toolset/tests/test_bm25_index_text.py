@@ -42,3 +42,15 @@ def test_bm25_indexes_plain_text_but_returns_markdown_display_text(monkeypatch, 
     result = index.search("rarebanana", top_k=1)[0]
     assert result["chunk_id"] == "plain-match"
     assert result["text"] == "**展示文本一**"
+
+
+def test_exported_document_title_is_searchable_without_changing_evidence(tmp_path):
+    for doc_id, title in [('a','Orion+Review+2026_07_13'), ('b','Other'), ('c','Unrelated')]:
+        (tmp_path / f'{doc_id}.json').write_text(json.dumps({
+            'title': title, 'chunks': [{'chunk_id': doc_id+'-0', 'index': 0,
+                                      'text': 'The presentation limit is nine minutes.'}]}))
+    index = bm25_module.BM25Index()
+    index.build_from_documents(str(tmp_path))
+    result = index.search('Orion 13', top_k=1)[0]
+    assert result['doc_id'] == 'a'
+    assert result['text'] == 'The presentation limit is nine minutes.'

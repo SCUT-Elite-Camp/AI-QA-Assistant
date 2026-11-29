@@ -8,6 +8,7 @@ import { defu } from 'defu'
 import type { Endpoints } from '@octokit/types'
 import { useUserSession } from '../../utils/session'
 import { useDrizzle, tables, eq } from '../../utils/drizzle'
+import { githubCallbackUrl, githubUserAllowed } from '../../utils/githubAccess'
 
 interface RequestAccessTokenResponse {
   access_token?: string
@@ -44,12 +45,12 @@ export default defineHandler(async (event: H3Event) => {
     throw new HTTPError({
       statusCode: 500,
       message: 'Missing GitHub client ID or secret',
-      data: config,
+
     })
   }
 
   const requestURL = getRequestURL(event)
-  const redirectURL = `${requestURL.protocol}//${requestURL.host}${requestURL.pathname}`
+  const redirectURL = githubCallbackUrl(requestURL)
   const state = await handleState(event)
 
   if (!query.code) {
@@ -68,10 +69,7 @@ export default defineHandler(async (event: H3Event) => {
     throw new HTTPError({
       statusCode: 500,
       message: 'Invalid state',
-      data: {
-        query,
-        state,
-      },
+
     })
   }
 
@@ -89,7 +87,7 @@ export default defineHandler(async (event: H3Event) => {
     throw new HTTPError({
       statusCode: 500,
       message: 'Failed to get access token',
-      data: token,
+
     })
   }
 
@@ -101,6 +99,10 @@ export default defineHandler(async (event: H3Event) => {
       'Authorization': `token ${accessToken}`,
     },
   })
+
+  if (!githubUserAllowed(user.login)) {
+    throw new HTTPError({ statusCode: 403, message: 'This GitHub account is not allowed to access this deployment' })
+  }
 
   // Success
   const session = await useUserSession(event)

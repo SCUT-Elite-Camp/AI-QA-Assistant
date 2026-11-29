@@ -117,7 +117,9 @@ export async function executeChatTurn(event: HTTPEvent) {
   const stream = createUIMessageStream({
     onError: () => 'The source access or evidence version could not be verified. Please sign in or retry.',
     execute: async ({ writer }) => {
+      const progress = (stage: string) => writer.write({ type: 'data-run-progress', transient: true, data: { stage } } as any)
       try {
+        progress('preparing')
         if (existing) {
           const { assertMessageSources, messageProvenance } = await import('../../../utils/sourceAccess')
           await assertMessageSources(actor.userId, existing)
@@ -159,6 +161,7 @@ export async function executeChatTurn(event: HTTPEvent) {
               owner_user_id: actor.userId, knowledge_base_id: library.id,
               access_token: createHmac('sha256', secret).update(`${actor.userId}:${library.id}`).digest('hex'),
             })) : undefined
+          progress('retrieving')
           const response = await agentFetch('/api/internal/chat/retrieval/stream', {
             method: 'POST', headers: { 'X-User-ID': actor.userId, 'X-Agent-Internal-Token': process.env.AGENT_INTERNAL_TOKEN || '' },
             body: JSON.stringify({
@@ -249,6 +252,7 @@ export async function executeChatTurn(event: HTTPEvent) {
           if (!state.agentSucceeded && agentStatus !== 'no_relevant_context') throw new Error('agent_failed')
         }
         if (!provenance?.complete || !citationsCovered(provenance, citations)) throw new Error('source_provenance_incomplete')
+        progress('verifying')
         guardPhase = 'current_source_check'
         state.assistantContent = state.assistantContent.replace(/^\s*\[TITLE:[^\]]*\]\s*/i, '')
         answerClaims = parseAnswerClaims(pendingClaims, state.assistantContent, citations)
@@ -270,6 +274,7 @@ export async function executeChatTurn(event: HTTPEvent) {
           return
         }
         if (!existing) {
+          progress('persisting')
           guardPhase = 'durable_write'
           await emitRuntimeStage('persisting')
           savedAssistant = await appendMessage(db, { id: assistantId, chatId: chat.id, role: 'assistant',
@@ -281,6 +286,7 @@ export async function executeChatTurn(event: HTTPEvent) {
             ] })
         }
         // Release only a durable response whose sources still pass after the write.
+        progress('verifying')
         guardPhase = 'release_check'
         await emitRuntimeStage('verifying')
         await assertSourceDependencies(actor.userId, provenance.dependencies)

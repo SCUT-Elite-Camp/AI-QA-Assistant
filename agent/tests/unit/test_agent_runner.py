@@ -120,6 +120,25 @@ def test_model_controls_rewrite_and_answer_uses_separate_tool_free_protocol():
     assert verifier.inputs[0][0].status=='ready'
 
 
+def test_large_escaped_tool_results_fit_the_actual_serialized_request():
+    items = [evidence()]
+    for index in range(90):
+        items.append(evidence(text='Quoted parser text: ' + '"\\\n' * 70).model_copy(update={
+            'chunk_id': f'a::extra_{index}', 'evidence_ref': f'a:extra_{index}'}))
+    executor = Executor(results=[ToolExecutionResult(tool_call_id='read', tool_name='get_document',
+        success=True, evidence=items)])
+    result, model, _, _ = run(tool('get_document', doc_ids=['a']), '{"action":"answer"}', draft(),
+        executor=executor, budget=RunBudget(10, 5, 30000, 150000, 10, 60))
+    assert result.stop_reason == StopReason.FINAL_ANSWER
+    assert result.answer == 'The release is planned.[1]'
+    assert len(model.calls) == 3
+    for messages, tools, _ in model.calls:
+        assert len(json.dumps({'messages': messages, 'tools': tools or []}, ensure_ascii=False)) <= 30000
+    view = json.loads(model.calls[1][0][-1]['content'].split('\n', 1)[1])
+    assert view['omitted_count'] > 0
+    assert view['excerpts'][0]['content'] == 'The release is planned.'
+
+
 def test_minicheck_rejection_returns_to_agent_and_replacement_is_reverified():
     result, model, _, verifier = run(tool(query='release'), '{"action":"answer"}',
         draft('The release is approved.'), '{"action":"answer"}', draft(),

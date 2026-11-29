@@ -15,6 +15,8 @@ class EvidencePool:
     catalog: dict[str, dict] = field(default_factory=dict)
     documents: dict[str, dict] = field(default_factory=dict)
     actions: list[dict] = field(default_factory=list)
+    preferred_excerpts: list[tuple] = field(default_factory=list)
+    preferred_documents: list[str] = field(default_factory=list)
 
     def add(self, name: str, arguments: dict, result) -> None:
         self.actions.append({"tool": name, "arguments": arguments, "success": result.success,
@@ -31,6 +33,9 @@ class EvidencePool:
                 existing[key] = len(self.evidence)
                 self.evidence.append(item)
         data = result.data or {}
+        if name.startswith('search_'):
+            self.preferred_excerpts = [evidence_key(value.model_dump()) for value in result.evidence
+                                       if value.score >= settings.MIN_RETRIEVAL_SCORE]
         if name == "find_documents":
             for item in data.get("documents", []):
                 if item.get("doc_id"):
@@ -39,6 +44,8 @@ class EvidencePool:
             if data.get("next_offset") is not None:
                 self.actions[-1]["next_offset"] = data["next_offset"]
         if name == "get_document":
+            self.preferred_excerpts = []
+            self.preferred_documents = [item['doc_id'] for item in data.get('documents', []) if item.get('doc_id')]
             for item in data.get("documents", []):
                 if item.get("doc_id"):
                     self.documents[item["doc_id"]] = item
@@ -65,7 +72,24 @@ class EvidencePool:
         # Bound navigation metadata too. Never truncate source prose to fit.
         for action in self.actions[-8:]:
             append("actions", action)
-        for doc_id, document in self.documents.items():
+        excerpt_documents = set()
+        by_key = {evidence_key(item): item for item in self.evidence}
+        for key in self.preferred_excerpts:
+            item = by_key.get(key)
+            if item is None or key in represented:
+                continue
+            entry = {"citation_id": len(selected)+1, "doc_id": item["doc_id"],
+                     "chunk_id": item["chunk_id"], "title": item.get("title", ""),
+                     "source_type": item["source_type"], "content": item["content"]}
+            if append('excerpts', entry):
+                selected.append(item)
+                represented.add(key)
+                excerpt_documents.add(item['doc_id'])
+        order = list(dict.fromkeys([*self.preferred_documents, *self.documents]))
+        for doc_id in order:
+            if doc_id in excerpt_documents or doc_id not in self.documents:
+                continue
+            document = self.documents[doc_id]
             body = document.get("content", "")
             if not isinstance(body, str) or not body:
                 continue

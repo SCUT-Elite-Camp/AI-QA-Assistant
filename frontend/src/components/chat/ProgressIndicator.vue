@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import type { UIMessage } from 'ai'
 
 const props = defineProps<{
   status?: string
   messages?: UIMessage[]
+  stage?: string
 }>()
+
+const elapsed = ref(0)
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  const started = Date.now()
+  timer = setInterval(() => { elapsed.value = Math.floor((Date.now() - started) / 1000) }, 1000)
+})
+onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 
 const isTextStreamingOrDone = computed(() => {
   const msgs = props.messages ?? []
@@ -35,7 +44,7 @@ const isTextStreamingOrDone = computed(() => {
 
     <!-- Processing Text -->
     <span class="text-xs sm:text-sm font-medium tracking-wide text-zinc-400 dark:text-zinc-400 select-none font-sans">
-      Processing...
+      {{ props.stage || 'Preparing answer' }}… {{ elapsed }}s
     </span>
   </div>
 </template>
