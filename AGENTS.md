@@ -19,7 +19,7 @@
 
 ## Explicit current UAT sharing exception
 
-- On 2026-11-25 the user explicitly authorized the twelve allowlisted GitHub accounts to share the current 64-document imported corpus while individual Confluence permissions are deferred. This deployment uses `SOURCE_ACCESS_MODE=approved_snapshot` with explicit per-user local file grants. This is a declared shared snapshot, not impersonation of the connector owner or proof of per-user native permissions. Preserve independent sessions/chat ownership, local ACL, active-source and version/hash/evidence checks. Future documents are not automatically shared. Restore native mode only when the per-person configuration is ready or the user requests it.
+- On 2026-11-25 the user explicitly authorized the twelve allowlisted GitHub accounts to share the imported corpus while individual Confluence permissions are deferred. This deployment uses `SOURCE_ACCESS_MODE=approved_snapshot` with explicit per-user local file grants. Newly catalogued active documents are automatically added as private files and explicitly granted to the existing snapshot cohort on its next strict access check. This is a declared shared snapshot, not impersonation of the connector owner or proof of per-user native permissions. Preserve independent sessions/chat ownership, local ACL, active-source and version/hash/evidence checks. Catalog authorization does not itself export new Confluence pages, build retrieval indexes, or make them searchable. Restore native mode only when the per-person configuration is ready or the user requests it.
 
 ## State and runtime
 

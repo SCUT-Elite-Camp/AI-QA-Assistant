@@ -46,6 +46,7 @@ Agent 与 Web 共享内部密钥并读取同一份 Web SQLite。私有配置已�
 | 配置 | 所在进程/作用 |
 | --- | --- |
 | `SOURCE_ACCESS_MODE=native` | Agent，Confluence 原生有效权限检查；不要设为离线授权模式代替验收 |
+| `SOURCE_ACCESS_MODE=approved_snapshot` | Agent，仅用于用户明确批准的共享导入快照；现有快照成员会在下一次严格权限检查时自动取得活动目录中新文档的逐用户授权。此模式不自动同步 Confluence，也不构建新文档索引 |
 | `CONFLUENCE_AUTH_ENV_FILE` | Agent，指定私有邮箱/token/绑定配置路径 |
 | `CONFLUENCE_HTTP_TRANSPORT=curl` | 可选 Windows 本地兼容模式：Confluence 导出与原生 read 检查使用系统 `curl.exe` 的 TLS；凭据经标准输入传递，仍禁止重定向 |
 | `CONFLUENCE_BASE/EMAIL/TOKEN/ACCOUNT_BINDINGS` | 源站与本地 user → `{site,account_id}` 映射；环境变量优先于文件 |

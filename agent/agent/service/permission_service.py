@@ -13,6 +13,7 @@
 
 import logging
 import sqlite3
+import time
 from data_persistence.sql_database import connect_database, shared_database_url
 from contextlib import contextmanager
 from typing import Optional
@@ -83,6 +84,75 @@ class PermissionService:
         finally:
             connection.close()
 
+    def _sync_approved_snapshot_grants(self, conn, user_id: str) -> None:
+        """Grant newly catalogued snapshot documents to the existing UAT cohort.
+
+        Cohort membership is anchored to explicit user grants on the provisioned
+        ``kb_`` snapshot files. New documents remain private files and receive
+        explicit per-user grants; this does not create public/shared ACL rows.
+        """
+        if getattr(self.source_provider, "mode", None) != "approved_snapshot":
+            return
+        member = conn.execute(
+            """SELECT 1 FROM file_permissions fp JOIN files f ON f.id = fp.file_id
+               WHERE fp.grant_type = 'user' AND fp.grant_id = ?
+                 AND substr(f.id, 1, 3) = 'kb_' LIMIT 1""",
+            (user_id,),
+        ).fetchone()
+        if not member:
+            return
+
+        members = [str(row[0]) for row in conn.execute(
+            """SELECT DISTINCT fp.grant_id FROM file_permissions fp
+               JOIN files f ON f.id = fp.file_id
+               WHERE fp.grant_type = 'user' AND fp.grant_id IS NOT NULL
+                 AND substr(f.id, 1, 3) = 'kb_'"""
+        ).fetchall()]
+        if not members:
+            return
+        existing = {str(row[0]) for row in conn.execute(
+            "SELECT doc_id FROM files WHERE doc_id IS NOT NULL AND substr(id, 1, 3) = 'kb_'"
+        ).fetchall()}
+        catalog_ids = list(dict.fromkeys(str(value) for value in self.source_provider.list_document_ids() if value))
+        pending = [doc_id for doc_id in catalog_ids if doc_id not in existing]
+        if not pending:
+            return
+
+        owner_row = conn.execute(
+            "SELECT user_id FROM files WHERE substr(id, 1, 3) = 'kb_' ORDER BY id LIMIT 1"
+        ).fetchone()
+        owner_id = str(owner_row[0]) if owner_row else members[0]
+        now = int(time.time())
+        for doc_id in pending:
+            document = self.source_provider._load(doc_id)
+            if (not isinstance(document, dict)
+                    or str(document.get("doc_id")) != doc_id
+                    or not self.source_provider._active(document)):
+                continue
+            metadata = document.get("metadata") or {}
+            if not isinstance(metadata, dict):
+                metadata = {}
+            title = str(document.get("title") or metadata.get("title") or doc_id)
+            source_url = str(document.get("source_url") or metadata.get("source_url") or "")
+            space = str(document.get("space") or metadata.get("space") or "")
+            content = document.get("content") or document.get("markdown") or document.get("text") or ""
+            file_id = f"kb_{doc_id}"
+            storage_path = source_url or f"confluence://{space}/{doc_id}"
+            conn.execute(
+                """INSERT OR IGNORE INTO files
+                   (id,user_id,name,original_name,mime_type,size,storage_path,visibility,doc_id,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (file_id, owner_id, title, title, "text/markdown", len(str(content).encode("utf-8")),
+                 storage_path, "private", doc_id, now),
+            )
+            for member_id in members:
+                conn.execute(
+                    """INSERT OR IGNORE INTO file_permissions
+                       (id,file_id,grant_type,grant_id,created_at) VALUES(?,?,?,?,?)""",
+                    (f"kbgrant_{doc_id}_{member_id}", file_id, "user", member_id, now),
+                )
+        conn.commit()
+
     def get_accessible_doc_ids_strict(self, user_id: str, *, doc_ids: Optional[list[str]] = None) -> list[str]:
         """Resolve Research ACL atomically; never honor the Chat fail-open flag.
 
@@ -101,6 +171,7 @@ class PermissionService:
                 if row[0] == "admin":
                     ids = doc_ids if doc_ids is not None else self.source_provider.list_document_ids()
                 else:
+                    self._sync_approved_snapshot_grants(conn, user_id)
                     rows = conn.execute(
                         _ACCESSIBLE_DOC_IDS_SQL, (user_id, user_id, user_id)
                     ).fetchall()
