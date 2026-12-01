@@ -50,6 +50,9 @@ class Settings(BaseModel):
     RESEARCH_DEVELOPMENT_MODE: bool = _env_bool("RESEARCH_DEVELOPMENT_MODE", False)
 
     DEFAULT_RETRIEVAL_MODE: str = os.getenv("DEFAULT_RETRIEVAL_MODE", "hybrid")
+    ANSWER_CLAIM_PROTOCOL_ENABLED: bool = Field(
+        default_factory=lambda: _env_bool("ANSWER_CLAIM_PROTOCOL_ENABLED", True)
+    )
 
     MIN_RETRIEVAL_SCORE: float = Field(
         default_factory=lambda: _env_float("MIN_RETRIEVAL_SCORE", 0.0),

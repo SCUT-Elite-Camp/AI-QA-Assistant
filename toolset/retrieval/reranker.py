@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import threading
+from data_persistence.retrieval_audit import stage as audit_stage
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
@@ -52,6 +53,7 @@ def rerank(query: str, rows: list[dict], top_k: int, *, text_key: str = "chunk_t
     Identical values in different rows/sections keep their distinct ownership.
     """
     if not enabled():
+        audit_stage("rerank_input", rows, rerank_enabled=False)
         return rows[:top_k]
     unique, seen = [], set()
     for row in rows:
@@ -72,6 +74,7 @@ def rerank(query: str, rows: list[dict], top_k: int, *, text_key: str = "chunk_t
         # Authorization/version failures must escape, never become a ranking
         # fallback that could continue with revoked source material.
         check(candidates)
+    audit_stage("rerank_input", candidates, rerank_enabled=True, model=MODEL_ID)
     try:
         pairs = [(query, "\n".join(filter(None, [str(row.get("title") or row.get("filename") or ""),
                   " > ".join(row.get("section_path") or []),

@@ -2,6 +2,7 @@
 
 import json
 import re
+from data_persistence.retrieval_audit import observe_turn, context as audit_context, binding as audit_binding
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,7 +21,7 @@ from agent.service.permission_service import PermissionResolutionError
 from agent.streaming.live import CURRENT_STREAM_SINK, emit_model_event
 from agent.tools.executor import ToolExecutor
 from data_persistence.static_resources import resource
-from agent.prompt.templates import FAST_SYSTEM_ROLE,FAST_REFERENCE_RULES,FAST_GENERAL_RULES
+from agent.prompt.templates import FAST_SYSTEM_ROLE,FAST_REFERENCE_RULES,FAST_GENERAL_RULES,DIRECT_ANSWER_INSTRUCTION
 
 
 @dataclass
@@ -38,6 +39,7 @@ class FastPipeline:
                  memory: MemoryCoordinator, citations: CitationChecker) -> None:
         self.llm, self.executor, self.memory, self.citations = llm, executor, memory, citations
 
+    @observe_turn
     def run(self, request: ChatRequest, *, trace_id: str,
             query_plan: QueryPlan | None = None) -> FastTurn:
         sources = selected_sources(request, query_plan)
@@ -145,9 +147,11 @@ class FastPipeline:
             return finish(StatusCode.NO_RELEVANT_CONTEXT, message="Required source evidence exceeds the context budget.",
                           code="fast_context_budget_exceeded")
         citations = self._citations(evidence)
+        audit_context(evidence)
         messages = self._messages(request, memory, evidence, images)
         result.messages = messages
-        output_options = {"response_format": {"type": "json_object"}} if evidence else {}
+        claim_protocol = settings.ANSWER_CLAIM_PROTOCOL_ENABLED
+        output_options = {"response_format": {"type": "json_object"}} if evidence and claim_protocol else {}
         try:
             check_model_access()
             if CURRENT_STREAM_SINK.get() is None:
@@ -181,7 +185,7 @@ class FastPipeline:
         except Exception as exc:
             return finish(StatusCode.LLM_ERROR, message="The Fast model request failed.", code=type(exc).__name__)
 
-        if evidence:
+        if evidence and claim_protocol:
             try:
                 draft = parse_grounded_answer(answer)
             except ValueError:
@@ -192,10 +196,17 @@ class FastPipeline:
                 return finish(StatusCode.NO_RELEVANT_CONTEXT,
                               message="The available excerpts do not support an answer.", code="model_abstained")
             result.answer_grounding = validate_grounded_answer(draft, evidence)
+            audit_binding(result.answer_grounding)
             if not result.answer_grounding["valid"]:
                 return finish(StatusCode.QUALITY_VALIDATION_FAILED,
                               message="The answer did not pass claim binding validation.", code="claim_binding_validation_failed")
             answer = normalize_citation_markers(result.answer_grounding["answer"].strip())
+        elif evidence:
+            result.answer_grounding = {"valid": None, "validation_kind": "disabled",
+                "claims": [], "errors": [], "semantic_validation": "not_evaluated"}
+            result.verification = {"accepted": None, "method": "disabled", "claims": []}
+            audit_binding(result.answer_grounding)
+            answer = normalize_citation_markers(answer)
         answer, citations, valid = self._check_citations(answer, citations, evidence)
         check_model_access()
         if not valid:
@@ -241,10 +252,11 @@ class FastPipeline:
         system = FAST_SYSTEM_ROLE
         if evidence:
             system += FAST_REFERENCE_RULES
-            system += "\n\n" + GROUNDING_INSTRUCTION
+            system += "\n\n" + (GROUNDING_INSTRUCTION if settings.ANSWER_CLAIM_PROTOCOL_ENABLED else DIRECT_ANSWER_INSTRUCTION)
         else:
             system += FAST_GENERAL_RULES
-        system = resource('prompt.fast.grounded' if evidence else 'prompt.fast.general',system)
+        prompt_key = ('prompt.fast.grounded' if settings.ANSWER_CLAIM_PROTOCOL_ENABLED else 'prompt.fast.direct') if evidence else 'prompt.fast.general'
+        system = resource(prompt_key,system)
         references = [{"citation_id": i, "title": item.title, "content": item.content}
                       for i, item in enumerate(evidence, 1)]
         text = ("Authorized reference context (each content belongs only to its citation_id):\n"
