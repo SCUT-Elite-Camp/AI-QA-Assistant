@@ -5,6 +5,7 @@ import io
 import importlib
 import sys
 import time
+from unittest.mock import Mock
 from uuid import uuid4
 from pathlib import Path
 
@@ -324,11 +325,27 @@ def test_correction_http_flow_reindexes_latest_version_and_keeps_history(service
     assert old_search == []
 
 
-def test_expiry_physically_removes_original_previews_evidence_and_search(service) -> None:
-    import fitz
+def test_expiry_physically_removes_original_previews_evidence_and_search(service, monkeypatch) -> None:
+    import pymupdf
+    from parsers import registry
+    from parsers.pdf_parser import PDFParser
+    from parsers.table_router import TableRouter
+    from pipeline.files import parse_runner
+    from pipeline.files.parsing import parse_context
+
+    # Run the native parser in the test process so it uses the mocked table router.
+    table_router = Mock(spec=TableRouter)
+    table_router.route_page.return_value = []
+    parser = PDFParser(router=table_router)
+    monkeypatch.setattr(registry, "_default_parser", registry.DocumentParser([parser]))
+
+    def parse_in_process(path, source_id, _timeout_seconds):
+        return parse_context(path, source_id)
+
+    monkeypatch.setattr(parse_runner, "parse_with_timeout", parse_in_process)
 
     module, client = service
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page()
     page.insert_text((72, 72), "Enterprise policy DB-1042 troubleshooting instructions and recovery steps")
     payload = document.tobytes()
