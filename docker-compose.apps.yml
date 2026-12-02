@@ -16,12 +16,17 @@ services:
       ATTACHMENT_DATA_DIR: /runtime/data/attachments
       WIKI_DB_PATH: /runtime/data/wiki.sqlite3
       LOG_FILE: /runtime/data/logs/agent.log
+      RETRIEVAL_AUDIT_ENABLED: ${RETRIEVAL_AUDIT_ENABLED:-true}
+      RETRIEVAL_AUDIT_LABELS_PATH: ${RETRIEVAL_AUDIT_LABELS_PATH:-/runtime/data/diagnostics/retrieval-labels.json}
       MILVUS_HOST: milvus-standalone
       MILVUS_PORT: "19530"
       MILVUS_COLLECTION: ${KNOWLEDGE_MILVUS_COLLECTION:-doc_chunks}
       SECTION_MILVUS_COLLECTION: ${KNOWLEDGE_SECTION_COLLECTION:-document_sections_bgem3}
       VECTOR_STORE_BACKEND: milvus
       RERANK_MODEL_PATH: /models/ms-marco-MiniLM-L6-v2
+      RERANK_ENABLED: ${RERANK_ENABLED:-true}
+      RETRIEVAL_CANDIDATE_K: ${RETRIEVAL_CANDIDATE_K:-20}
+      ANSWER_CLAIM_PROTOCOL_ENABLED: ${ANSWER_CLAIM_PROTOCOL_ENABLED:-true}
       MINICHECK_MODEL_PATH: /models/minicheck
     volumes:
       - ./frontend/.data:/runtime/web

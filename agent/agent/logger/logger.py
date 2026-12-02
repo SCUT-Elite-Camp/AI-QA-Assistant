@@ -1,5 +1,6 @@
 # agent/logger/logger.py
 import logging
+from logging.handlers import RotatingFileHandler
 import sys
 from typing import Optional
 
@@ -46,7 +47,8 @@ def setup_logger(level: Optional[str] = None, log_file: Optional[str] = None) ->
     
     # 文件 handler（可选）
     if log_file:
-        file_handler = logging.FileHandler(log_file, encoding='utf-8')
+        file_handler = RotatingFileHandler(log_file, encoding='utf-8',
+                                          maxBytes=10 * 1024 * 1024, backupCount=5)
         file_handler.addFilter(TraceIdFilter())
         file_handler.setFormatter(formatter)
         root_logger.addHandler(file_handler)

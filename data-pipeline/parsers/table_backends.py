@@ -149,9 +149,14 @@ class CamelotTableBackend:
                     bbox=bbox,
                     confidence=confidence,
                 )
-                if artifact is not None:
-                    artifact.elapsed_ms = (time.perf_counter() - started) * 1000
-                    artifacts.append(artifact)
+                if artifact is None:
+                    continue
+                # Stream can turn a single column of prose into a table
+                # without the ruled cell boundaries used by lattice.
+                if flavor == "stream" and artifact.column_count < 2:
+                    continue
+                artifact.elapsed_ms = (time.perf_counter() - started) * 1000
+                artifacts.append(artifact)
         return _deduplicate_exact_tables(artifacts)
 
 

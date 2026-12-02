@@ -1,5 +1,7 @@
 # Web-Agent Interface Contract
 
+2026-12-01: ordinary Chat supports the explicit server-only `ANSWER_CLAIM_PROTOCOL_ENABLED=false` direct Markdown profile; generated claims and semantic verification are disabled, while source access/version/hash and citation checks remain. DTOs are unchanged and `answer_claims` is empty. See [direct-answer mode](direct-answer-mode.md).
+
 2026-11-05: the opt-in lightweight profile changes enterprise storage/query
 inference to SQLite/sqlite-vec, FTS5 and offline ONNX. Public DTOs are unchanged.
 The server-only `CLAIM_SEMANTIC_VERIFICATION_ENABLED=false` policy records

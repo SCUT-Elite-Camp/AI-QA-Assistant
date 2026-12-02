@@ -1,5 +1,6 @@
 """Trusted Memory and source capabilities enter one bounded Agent loop."""
 from agent.chat.sources import selected_sources
+from data_persistence.retrieval_audit import observe_turn
 from agent.chat.result import OrchestrationResult
 from agent.evidence import CitationChecker, EvidenceGate
 from agent.memory.coordinator import MemoryCoordinator
@@ -16,6 +17,7 @@ class ThinkingPipeline:
         self.evidence_gate = evidence_gate or EvidenceGate()
         self.citation_checker = citation_checker or CitationChecker()
 
+    @observe_turn
     def run(self, request, *, trace_id, query_plan=None):
         if request.weight_mode in {None, "fast"}:
             raise ValueError("Fast requests must enter FastPipeline")

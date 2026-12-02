@@ -1,5 +1,7 @@
 # agent-layer
 
+2026-12-01: ordinary Chat supports the explicit server-only `ANSWER_CLAIM_PROTOCOL_ENABLED=false` direct Markdown profile; generated claims and semantic verification are disabled, while source access/version/hash and citation checks remain. DTOs are unchanged and `answer_claims` is empty. See [direct-answer mode](docs/direct-answer-mode.md).
+
 2026-10-23: optional caches cover enterprise recall candidates, hot JSON
 projections and versioned prompts/rules/labels/constants. Memory caching belongs
 to the BFF; Agent does not restore history by session ID. See the

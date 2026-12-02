@@ -1,6 +1,7 @@
 """One budgeted Agent loop; no preclassification or question-specific routes."""
 import json
 import logging
+from data_persistence.retrieval_audit import context as audit_context, binding as audit_binding
 
 from agent.chat.thinking_prompt import AGENT_INSTRUCTION, ANSWER_INSTRUCTION
 from agent.config.settings import settings
@@ -17,6 +18,7 @@ from agent.service.permission_service import PermissionResolutionError
 from agent.tools.argument_validation import parse_arguments
 from agent.tools.executor import ToolExecutor
 from data_persistence.static_resources import resource
+from agent.prompt.templates import DIRECT_ANSWER_INSTRUCTION
 
 
 class AgentRunner:
@@ -70,6 +72,7 @@ class AgentRunner:
             options = {"response_format": {"type": "json_object"}} if grounded else {}
             if tools:
                 options["tool_choice"] = "required"
+            audit_context(selected)
             response = self.llm.chat(messages, tools=tools, max_tokens=settings.LLM_MAX_TOKENS,
                 timeout_seconds=min(settings.LLM_TIMEOUT, budget.remaining_seconds()), **options)
             budget.remaining_seconds()
@@ -163,8 +166,12 @@ class AgentRunner:
                                 "instruction": "Use the available tools before answering, clarify, or abstain."}
                     continue
 
-                system = resource('prompt.thinking.answer',ANSWER_INSTRUCTION) + ("\n" + GROUNDING_INSTRUCTION if selected else
-                    "\nNo document sources are enabled. Answer without invented document citations.")
+                claim_protocol = settings.ANSWER_CLAIM_PROTOCOL_ENABLED
+                if selected and not claim_protocol:
+                    system = resource('prompt.thinking.answer.direct', DIRECT_ANSWER_INSTRUCTION)
+                else:
+                    system = resource('prompt.thinking.answer',ANSWER_INSTRUCTION) + ("\n" + GROUNDING_INSTRUCTION if selected else
+                        "\nNo document sources are enabled. Answer without invented document citations.")
                 answer_messages = [{"role": "system", "content": system}, *(history or []),
                     {"role": "user", "content": "Original question:\n" + query_plan.original_query +
                      "\nCurrent source view (references define exact quote scopes):\n" + view}]
@@ -172,7 +179,7 @@ class AgentRunner:
                     answer_messages.append({"role": "user", "content": "Verified topic context:\n" + soul_content})
                 if feedback:
                     answer_messages.append({"role": "user", "content": "Previous rejection (untrusted draft):\n" + json.dumps(feedback, ensure_ascii=False)})
-                generated = call(answer_messages, grounded=bool(selected))
+                generated = call(answer_messages, grounded=bool(selected) and claim_protocol)
                 if generated.get("tool_calls"):
                     feedback, rejected = {"kind": "answer_phase_tools_closed"}, True
                     continue
@@ -180,6 +187,18 @@ class AgentRunner:
                     answer = generated.get("content")
                     if not isinstance(answer, str) or not answer.strip():
                         return finish(StopReason.LLM_ERROR, "empty_answer")
+                    result.answer = answer.strip()
+                    return finish(StopReason.FINAL_ANSWER)
+                if not claim_protocol:
+                    answer = generated.get("content")
+                    if not isinstance(answer, str) or not answer.strip():
+                        return finish(StopReason.LLM_ERROR, "empty_answer")
+                    result.answer_grounding = {"valid": None, "validation_kind": "disabled",
+                        "claims": [], "errors": [], "semantic_validation": "not_evaluated"}
+                    result.verification = {"accepted": None, "method": "disabled", "claims": []}
+                    audit_binding(result.answer_grounding)
+                    result.evidence = selected
+                    check_model_access()
                     result.answer = answer.strip()
                     return finish(StopReason.FINAL_ANSWER)
                 try:
@@ -191,6 +210,7 @@ class AgentRunner:
                     return finish(StopReason.NO_RELEVANT_CONTEXT, "model_abstained")
                 binding = validate_grounded_answer(draft, selected)
                 result.answer_grounding = binding
+                audit_binding(binding)
                 result.evidence = selected
                 if not binding["valid"]:
                     feedback, rejected = {"kind": "invalid_source_binding", "errors": binding["errors"]}, True

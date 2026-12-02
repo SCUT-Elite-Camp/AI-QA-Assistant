@@ -69,6 +69,10 @@ docker compose up -d etcd minio milvus-standalone redis
 
 ## Environment contract
 
+Retrieval diagnostics record candidate IDs, ranking stages and binding error codes.
+Version-bound external labels enable known-positive recall measurements; ordinary
+unlabelled questions have null metrics. See the [observability contract](docs/access-evidence/retrieval-observability.md).
+
 2026-10-23: optional Redis caches cover BFF multi-turn Memory records, enterprise
 recall candidates, hot knowledge projections and versioned application resources.
 They never cache authorization decisions. See the

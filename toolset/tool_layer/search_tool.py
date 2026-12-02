@@ -6,6 +6,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+from data_persistence.retrieval_audit import observe_search, observe_stage, stage as audit_stage
 from data_persistence.vector import matches_filters, normalize_filters
 from .base_tool import BaseTool
 from .evidence_metadata import chunk_metadata, source_metadata
@@ -340,6 +341,7 @@ class SearchTool(BaseTool):
         return labels
 
     @projection_scope()
+    @observe_search
     def search(
         self,
         query: str,
@@ -366,10 +368,11 @@ class SearchTool(BaseTool):
             filters = named_filters
 
         try:
-            count = candidate_count(top_k) if rerank_enabled() else top_k
+            count = self._candidate_count(top_k)
             raw_results = self._search_internal(query.strip(), count, mode, filters)
             if focused_doc_id:
                 raw_results = self._focus_scoped_section(query, focused_doc_id, raw_results, count)
+            audit_stage("routed_candidates", raw_results)
             results = self._normalize_results(raw_results, filters, float(min_score))
             results = self._rank_results(query, results, top_k)
         except Exception as exc:
@@ -395,6 +398,7 @@ class SearchTool(BaseTool):
         return results
 
     @projection_scope()
+    @observe_search
     def search_direct(self, query: str, top_k: int = 5, mode: str = "hybrid",
                       filters: Optional[Dict] = None, min_score: float = 0.0,
                       trace_id: Optional[str] = None) -> List[Dict]:
@@ -403,7 +407,7 @@ class SearchTool(BaseTool):
         filters = _normalize_public_filters(filters)
         started = time.perf_counter()
         try:
-            count = candidate_count(top_k) if rerank_enabled() else top_k
+            count = self._candidate_count(top_k)
             raw = self._search_internal(query, count, mode, filters)
             rows = self._rank_results(query, self._normalize_results(raw, filters, float(min_score)), top_k)
             rows = self._with_context(rows, filters)
@@ -416,7 +420,22 @@ class SearchTool(BaseTool):
                   [row["score"] for row in rows[:5]])
         return rows
 
+    @staticmethod
+    def _candidate_count(top_k):
+        configured = os.getenv("RETRIEVAL_CANDIDATE_K")
+        if configured is None:
+            return candidate_count(top_k) if rerank_enabled() else top_k
+        try:
+            count = int(configured)
+        except ValueError as exc:
+            raise RetrievalParameterError("RETRIEVAL_CANDIDATE_K must be an integer from 1 to 100") from exc
+        if not 1 <= count <= 100:
+            raise RetrievalParameterError("RETRIEVAL_CANDIDATE_K must be an integer from 1 to 100")
+        return max(top_k, count)
+
+    @observe_stage("ranked_results")
     def _rank_results(self, query, rows, top_k):
+        audit_stage("normalized_candidates", rows)
         if rerank_enabled():
             # A stale vector hit must not become an input to a semantic model
             # before it has matched a current authoritative source chunk.
@@ -544,14 +563,24 @@ class SearchTool(BaseTool):
                 matching.append(doc_id)
         return {**filters, "doc_ids": matching} if matching else filters
 
+    @observe_stage("fused_candidates")
     def _search_internal(self, query: str, top_k: int, mode: str, filters: Dict) -> List[Dict]:
         identity=self._cache_identity(query,top_k,mode,filters) if cache_enabled('rag') else None
-        if identity is None:return self._search_uncached(query,top_k,mode,filters)
+        if identity is None:
+            rows = self._search_uncached(query,top_k,mode,filters)
+            audit_stage("candidate_cache", rows, cache_hit=False)
+            return rows
         # Cache raw candidates, never permission decisions or released answers.
         # Normalization, current-source matching, reranking and AccessGuard
         # capture still execute after every cache hit.
-        return get_or_load('rag',identity,lambda:self._search_uncached(query,top_k,mode,filters),
+        loaded = []
+        def load_candidates():
+            loaded.append(True)
+            return self._search_uncached(query,top_k,mode,filters)
+        rows = get_or_load('rag',identity,load_candidates,
             cache_when=lambda rows:isinstance(rows,list) and bool(rows))
+        audit_stage("candidate_cache", rows, cache_hit=not bool(loaded))
+        return rows
 
     def _cache_identity(self,query,top_k,mode,filters):
         actor=current_actor()
@@ -616,6 +645,7 @@ class SearchTool(BaseTool):
                 return isinstance(value, (list, tuple, set)) and len(value) == 0
         return False
 
+    @observe_stage("vector_candidates")
     def _vector_search(self, query: str, top_k: int, filters: Dict) -> List[Dict]:
         from pipeline.indexing.embedder import embed_texts
 
@@ -664,6 +694,7 @@ class SearchTool(BaseTool):
 
         return rows
 
+    @observe_stage("bm25_candidates")
     def _bm25_search(self, query: str, top_k: int, filters: Dict) -> List[Dict]:
         try:
             hits = self.bm25_index.search(query, top_k=top_k, filters=filters)
