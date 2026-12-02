@@ -131,6 +131,17 @@ def _evidence_segments(
         return [(source_start, len(evidence.text), "prose", _locator(document, None, None))]
     block_indices = [index for index in range(evidence.block_start, evidence.block_end + 1)
                      if blocks[index].block_type != BlockType.HEADING]
+    if (
+        evidence.chunk_type == "table"
+        and evidence.table_id
+        and "row_start" in evidence.metadata
+        and "row_end" in evidence.metadata
+        and any(blocks[index].block_type == BlockType.TABLE for index in block_indices)
+    ):
+        # Row groups repeat headers, so their rendering need not be a
+        # substring of the complete table. Bind the exact Evidence text.
+        return [(source_start, len(evidence.text), "table",
+                 _locator(document, evidence.block_start, evidence.block_end))]
     if block_indices and source_start > evidence.overlap_prefix_length:
         first = block_indices[0]
         rendered_first = blocks[first].to_markdown()
@@ -231,8 +242,8 @@ def build_wiki_chunks(
         pending_length = 0
 
     for evidence in document.chunks:
-        # Row views repeat facts from the full table and are not literal
-        # source spans. Wiki understanding consumes the original table only.
+        # Legacy row views repeat evidence. Canonical table chunks include
+        # both complete small tables and row groups with exact source spans.
         if evidence.chunk_type == "table_row":
             continue
         if not evidence.text.strip():

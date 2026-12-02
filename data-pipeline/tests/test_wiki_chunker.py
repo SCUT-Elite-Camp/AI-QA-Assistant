@@ -55,16 +55,30 @@ def test_wiki_chunks_are_source_bound_and_preserve_section_and_order() -> None:
     assert build_wiki_chunks(document) == chunks
 
 
-def test_table_and_list_are_atomic_even_when_oversized() -> None:
+def test_wiki_preserves_table_row_groups_and_oversized_list_items(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("CHUNK_TOKENIZER_PATH", str(tmp_path / "missing-tokenizer.json"))
+    monkeypatch.setenv("CHUNK_MAX_TOKENS", "128")
+    rows = [[f"Item {number}", str(number)] for number in range(20)]
+    list_item = "Follow up with the owner and record the approved decision in the tracking document."
     document = _document("Architecture", [
         ContentBlock(block_type=BlockType.HEADING, text="Results", level=1),
-        ContentBlock(block_type=BlockType.TABLE, headers=["name", "value"],
-                     rows=[["A", "1"]] * 20),
-        ContentBlock(block_type=BlockType.LIST, text="A complete action item."),
+        ContentBlock(block_type=BlockType.TABLE, headers=["name", "value"], rows=rows),
+        ContentBlock(block_type=BlockType.LIST, text=list_item),
     ], size=80)
     chunks = build_wiki_chunks(document, max_chars=80)
-    assert [chunk.content_type for chunk in chunks] == ["table", "list"]
-    assert chunks[0].content.count("| A | 1 |") == 20
+    table_groups = [evidence for evidence in document.chunks if evidence.chunk_type == "table"]
+    assert len(table_groups) > 1
+    assert [chunk.content_type for chunk in chunks] == ["table"] * len(table_groups) + ["list"]
+    assert [chunk.content for chunk in chunks[:-1]] == [evidence.text for evidence in table_groups]
+    assert [
+        line for chunk in chunks[:-1] for line in chunk.content.splitlines()[2:]
+    ] == [f"| {name} | {value} |" for name, value in rows]
+    for chunk, evidence in zip(chunks[:-1], table_groups, strict=True):
+        span, = chunk.source_spans
+        assert span.evidence_id == evidence.chunk_id
+        assert (span.evidence_start, span.evidence_end) == (0, len(evidence.text))
+        assert (span.block_start, span.block_end) == (1, 1)
+    assert chunks[-1].content == f"- {list_item}"
 
 
 def test_wiki_builder_discards_retrieval_overlap_not_source_content() -> None:
