@@ -1,11 +1,14 @@
-"""Original-query retrieval and deterministic file tools, then one generation."""
+"""Contextual retrieval and deterministic file tools, then one generation."""
 
 import json
+import logging
 import re
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Any
 
 from agent.config.settings import settings
+from agent.chat.followup import resolve_followup_query
 from agent.chat.sources import selected_sources
 from agent.evidence.citation import CitationChecker, normalize_citation_markers
 from agent.evidence.answer_grounding import GROUNDING_INSTRUCTION, parse_grounded_answer, validate_grounded_answer
@@ -21,6 +24,9 @@ from agent.streaming.live import CURRENT_STREAM_SINK, emit_model_event
 from agent.tools.executor import ToolExecutor
 from data_persistence.static_resources import resource
 from agent.prompt.templates import FAST_SYSTEM_ROLE,FAST_REFERENCE_RULES,FAST_GENERAL_RULES
+
+
+_LOGGER = logging.getLogger("agent-layer.fast")
 
 
 @dataclass
@@ -78,20 +84,30 @@ class FastPipeline:
                 return finish(StatusCode.INVALID_QUERY, message="查询计划与当前请求不一致。", code="conflicting_query_constraints")
             plan.filters = {**query_plan.filters, **plan.filters}
 
+        if sources:
+            started = perf_counter()
+            plan.standalone_query = resolve_followup_query(request.query, memory)
+            outcome = "resolved" if plan.standalone_query != request.query else (
+                "original" if memory.has_prior_messages else "no_history"
+            )
+            _LOGGER.debug("fast_followup outcome=%s duration_ms=%.2f",
+                          outcome, (perf_counter() - started) * 1000)
+        retrieval_query = plan.standalone_query
+
         evidence, images = [], []
         from retrieval.reranker import enabled as rerank_enabled, candidate_count
         mixed_search = SourceKind.ENTERPRISE_KB in sources and SourceKind.PERSONAL_LIBRARY in sources
         retrieval_k = candidate_count(request.top_k) if mixed_search and rerank_enabled() else request.top_k
         operations = {
             SourceKind.ENTERPRISE_KB: ("search_documents", {
-                "query": request.query, "top_k": retrieval_k,
+                "query": retrieval_query, "top_k": retrieval_k,
                 "mode": request.retrieval_mode, "filters": dict(plan.filters),
             }),
             SourceKind.PERSONAL_LIBRARY: ("search_library", {
-                "query": request.query, "top_k": retrieval_k, "mode": request.retrieval_mode,
+                "query": retrieval_query, "top_k": retrieval_k, "mode": request.retrieval_mode,
             }),
             SourceKind.CONVERSATION_ATTACHMENT: ("read_attachment_context", {
-                "query": request.query, "top_k": request.top_k,
+                "query": retrieval_query, "top_k": request.top_k,
             }),
         }
         missing = []
@@ -127,7 +143,7 @@ class FastPipeline:
             check_model_access()
             retrieved = [item for item in evidence if item.source_type in {'knowledge', 'personal'}]
             files = [item for item in evidence if item.source_type not in {'knowledge', 'personal'}]
-            evidence = rank_evidence(request.query, retrieved, request.top_k) + files
+            evidence = rank_evidence(retrieval_query, retrieved, request.top_k) + files
         evidence = self._bound_evidence(evidence)
         selected_files = set(attachment_context.selected_attachment_ids) if attachment_context else set()
         retained_files = {item.attachment_id or item.doc_id for item in evidence if item.source_type == "attachment"}

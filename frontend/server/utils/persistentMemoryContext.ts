@@ -72,24 +72,37 @@ export async function buildPersistentMemoryContext (
   }
   // Legacy snapshots have no dependency provenance. Do not promote
   // them to trusted context merely because they were previously saved.
-  const [candidateSnapshot, tail] = await Promise.all([
-    getActiveSnapshot(db, memoryInput),
-    readTailMessages(db, {
-      ...memoryInput,
-      afterSequence: 0,
-      // Unit 05, not the transport layer, applies the model-history window.
-      limit: 24,
-    })
-  ])
-
+  const candidateSnapshot = await getActiveSnapshot(db, memoryInput)
   let snapshot: MemorySnapshotDto | undefined
-  if (candidateSnapshot?.evidenceProvenance?.complete) {
-    try { await assertSourceDependencies(handoff.actorUserId, candidateSnapshot.evidenceProvenance.dependencies); snapshot = candidateSnapshot } catch { /* quarantine */ }
+  if (candidateSnapshot?.evidenceProvenance?.complete &&
+      candidateSnapshot.coveredToSequence < handoff.currentSequence) {
+    try {
+      await assertSourceDependencies(handoff.actorUserId, candidateSnapshot.evidenceProvenance.dependencies)
+      snapshot = candidateSnapshot
+    } catch { /* quarantine */ }
   }
-  const trustedTail = []
-  for (const message of tail) {
-    if (message.id === handoff.currentMessageId || message.sequence >= handoff.currentSequence || message.sequence <= (snapshot?.coveredToSequence ?? 0)) continue
-    try { await assertMessageSources(handoff.actorUserId, message); trustedTail.push(message) } catch { /* never replay denied or unknown content */ }
+
+  const trustedTail: TailMessageDto[] = []
+  const afterSequence = snapshot?.coveredToSequence ?? 0
+  let beforeSequence = handoff.currentSequence
+  const pageSize = 24
+  const maxPages = 3
+  for (let page = 0; page < maxPages && beforeSequence > afterSequence && trustedTail.length < pageSize; page++) {
+    const candidates = await readTailMessages(db, {
+      ...memoryInput, afterSequence, beforeSequence, newestFirst: true, limit: pageSize,
+    })
+    for (const message of candidates) {
+      if (message.id === handoff.currentMessageId ||
+          (message.role !== 'user' && message.role !== 'assistant') ||
+          !partsToText(message.parts).trim()) continue
+      try {
+        await assertMessageSources(handoff.actorUserId, message)
+        trustedTail.push(message)
+      } catch { /* never replay denied or unknown content */ }
+      if (trustedTail.length === pageSize) break
+    }
+    if (candidates.length < pageSize) break
+    beforeSequence = candidates[candidates.length - 1]!.sequence
   }
-  return createPersistentMemoryContext(handoff, snapshot, trustedTail)
+  return createPersistentMemoryContext(handoff, snapshot, trustedTail.reverse())
 }

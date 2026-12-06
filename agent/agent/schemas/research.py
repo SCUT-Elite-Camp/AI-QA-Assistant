@@ -531,6 +531,7 @@ class VerifiedEvidence(ResearchContractModel):
     locator: str = Field(min_length=1, max_length=500)
     excerpt: str = Field(min_length=1, max_length=20_000)
     anchor_excerpt: str | None = Field(default=None, max_length=20_000)
+    total_lines: int | None = Field(default=None, ge=1)
     content_hash: str = Field(min_length=8, max_length=128)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -785,6 +786,8 @@ class ResearchJob(ResearchContractModel):
     task_total: int = Field(default=0, ge=0)
     task_completed: int = Field(default=0, ge=0)
     evidence_count: int = Field(default=0, ge=0)
+    review_recovery_count: int = Field(default=0, ge=0, le=1)
+    protocol_version: Literal["research.discovery.legacy", "research.discovery.v3"] = "research.discovery.legacy"
     failure_stage: str | None = Field(default=None, max_length=80)
     error_code: str | None = Field(default=None, max_length=120)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -861,6 +864,12 @@ class ResearchRunMetrics(ResearchContractModel):
     recovery_count: int = Field(default=0, ge=0)
 
 
+class ResearchBudgetRecoverySource(ResearchContractModel):
+    doc_id: str
+    locator: str
+    excerpt: str
+
+
 class ResearchProgress(ResearchContractModel):
     """Persistent read model returned to the Web progress timeline."""
 
@@ -870,6 +879,11 @@ class ResearchProgress(ResearchContractModel):
     research_id: str = Field(min_length=1, max_length=100)
     status: ResearchJobStatus
     result_status: ResearchResultStatus | None = None
+    protocol_version: str | None = None
+    accepted_targets: int | None = Field(default=None, ge=0)
+    failed_target_id: str | None = None
+    budget_recovery_sources: list[ResearchBudgetRecoverySource] = Field(default_factory=list, max_length=12)
+    budget_recovery_gaps: list[str] = Field(default_factory=list, max_length=100)
     current_stage: str = Field(min_length=1, max_length=80)
     progress_percent: int = Field(ge=0, le=100)
     task_total: int = Field(ge=0)

@@ -348,15 +348,19 @@ export async function executeChatTurn(event: HTTPEvent) {
           }).onConflictDoNothing()
         }
       }
-      try {
-        const compactStarted = Date.now()
-        const outcome = await compactAfterSuccessfulAssistantPersistence(db, handoff, { executionMode: chat.weightMode })
-        recordMemoryDuration('compaction', Date.now() - compactStarted)
-        recordMemoryCompaction(outcome === 'applied' ? 'success' : 'skipped')
-      } catch {
-        // A post-turn optimization must not turn a durable response into a failed turn.
-        recordMemoryCompaction('failed')
+      const compact = async () => {
+        const started = Date.now()
+        try {
+          const outcome = await compactAfterSuccessfulAssistantPersistence(db, handoff)
+          recordMemoryCompaction(outcome === 'applied' ? 'success' : 'skipped')
+        } catch {
+          recordMemoryCompaction('failed')
+        } finally {
+          recordMemoryDuration('compaction', Date.now() - started)
+        }
       }
+      if (typeof event.waitUntil === 'function') event.waitUntil(compact())
+      else await compact()
     },
   })
   return createUIMessageStreamResponse({ stream })

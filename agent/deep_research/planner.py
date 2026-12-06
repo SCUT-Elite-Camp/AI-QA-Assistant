@@ -6,7 +6,7 @@ import json
 from agent.config.settings import settings
 from agent.llm.provider_options import apply_provider_options
 from typing import Protocol
-from .model_budget import completion_budget_scope, post_completion, with_completion_budget, ResearchTokenBudgetExceeded
+from .model_budget import completion_budget_scope, post_completion, with_bailian_kimi_options, with_completion_budget, ResearchTokenBudgetExceeded
 from .team_contracts import unwrap_json_object
 
 from agent.schemas.research import (
@@ -14,6 +14,7 @@ from agent.schemas.research import (
     ResearchPlan,
     ResearchPlanStatus,
     ResearchPlanValidator,
+    ResearchPlanValidationError,
     ResearchRequest,
     ResearchTask,
     SourceManifest,
@@ -41,6 +42,8 @@ class PlannerError(ValueError):
 
 class ModelResearchPlanner:
     """Generate the human-approved plan for the coordinator harness."""
+
+    PLANNING_COMPLETION_CAP = 3072
 
     def __init__(
         self,
@@ -86,23 +89,29 @@ class ModelResearchPlanner:
                 source_files=[{"doc_id": d.doc_id, "title": d.title, "version": d.version}
                               for d in manifest.documents],
             )
-            return ResearchPlanValidator.validate_or_raise(plan)
+            try:
+                return ResearchPlanValidator.validate_or_raise(plan)
+            except ResearchPlanValidationError:
+                corrected = self._team_tasks(request, manifest, correction=
+                    "The previous plan failed validation. Give distinct narrowly scoped questions, "
+                    "or use one task covering all in-scope sources when directions overlap.")
+                return ResearchPlanValidator.validate_or_raise(plan.model_copy(update={"tasks": corrected}))
         except ResearchTokenBudgetExceeded:
             raise
         except Exception as exc:
             raise PlannerError("research_planning_failed") from exc
 
-    def _team_tasks(self, request: ResearchRequest, manifest: SourceManifest) -> list[ResearchTask]:
+    def _team_tasks(self, request: ResearchRequest, manifest: SourceManifest, *, correction=None) -> list[ResearchTask]:
         files = [{"number": i, "title": d.title, "version": d.version}
                  for i, d in enumerate(manifest.documents, 1)]
-        data = self._chat({"model": self.model, "temperature": 0.1, "max_tokens": 3072,
+        data = self._chat({"model": self.model, "temperature": 0.1, "max_tokens": self.PLANNING_COMPLETION_CAP,
             "response_format": {"type": "json_object"}, "messages": [
                 {"role": "system", "content":
                  "You are the Research coordinator, planning before any exploration. Receive the user question "
                  "and complete authorized file catalogue. File titles are routing hints, never evidence. "
                  "Return json {\"tasks\":[{\"task_id\":\"task-1\",\"question\":string,\"purpose\":string,"
                  "\"dependencies\":[],\"source_numbers\":[1],\"hypotheses\":[\"tentative exploration question, not a premise\"]}]}. "
-                 "Create 2 to 5 focused tasks for independent explorers. Independent tasks MUST have empty "
+                 "Create 1 to 5 focused tasks. For a one-file catalogue, return exactly one task covering all requested points. Otherwise split only when a direction needs independent evidence, source comparison, or a different method. Merge points that the same passage can answer. For comparisons assign distinct source-specific questions, not repeated whole-report questions. Independent tasks MUST have empty "
                  "dependencies so they can run in parallel. Use dependencies only for necessary prerequisite results. "
                  "Use only file numbers from the catalogue as INITIAL routing hints. Plan thematic directions, "
                  "not one task per file. You have not read bodies and cannot know mandatory answer facts. "
@@ -113,18 +122,30 @@ class ModelResearchPlanner:
                  "The human will edit and approve this exact plan; you will subsequently coordinate, not explore. "
                  "Write task text in English."},
                 {"role": "user", "content": json.dumps({"question": request.query, "user_notes": request.user_notes,
-                    "report_spec": request.report_spec.model_dump(mode='json'), "files": files}, ensure_ascii=False)}]})
+                    "report_spec": request.report_spec.model_dump(mode='json'), "files": files,
+                    "plan_feedback": correction}, ensure_ascii=False)}]})
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
             raise PlannerError("research_plan_truncated")
-        raw = unwrap_json_object(json.loads(choice["message"]["content"]))
-        specs = raw.get("tasks", [])
-        if not 2 <= len(specs) <= 5:
+        try:
+            raw = json.loads(choice["message"]["content"])
+        except (ValueError, TypeError) as exc:
+            raise PlannerError("research_plan_json_invalid") from exc
+        if isinstance(raw, list) and len(raw) == 1:
+            raw = raw[0]
+        if not isinstance(raw, dict):
+            raise PlannerError("research_plan_root_invalid")
+        specs = unwrap_json_object(raw).get("tasks", [])
+        if not isinstance(specs, list) or not 1 <= len(specs) <= 5:
             raise PlannerError("research_plan_task_count")
         tasks = []
         for index, spec in enumerate(specs, 1):
+            if (not isinstance(spec, dict)
+                    or any(not isinstance(spec.get(field), str) or not spec[field].strip()
+                           for field in ("question", "purpose"))):
+                raise PlannerError(f"research_plan_task_{index}_fields_invalid")
             numbers = spec.get("source_numbers", [])
-            if not numbers or any(type(n) is not int or not 1 <= n <= len(files) for n in numbers):
+            if not isinstance(numbers, list) or not numbers or any(type(n) is not int or not 1 <= n <= len(files) for n in numbers):
                 raise PlannerError("research_plan_source_outside_catalogue")
             if spec.get("criteria"):
                 raise PlannerError("research_discovery_criteria_retired")
@@ -133,6 +154,15 @@ class ModelResearchPlanner:
                 source_ids=list(dict.fromkeys(manifest.documents[n - 1].doc_id for n in numbers)),
                 allowed_tools=["keyword_search", "read_document_range"], max_actions=6,
                 hypotheses=spec.get("hypotheses", []), acceptance_criteria=[]))
+        if len(files) > 1:
+            directions = {(" ".join(task.question.casefold().split()), frozenset(task.source_ids)) for task in tasks}
+            if len(directions) != len(tasks):
+                raise PlannerError("research_plan_duplicate_direction")
+        if len(files) == 1 and len(tasks) > 1:
+            return [ResearchTask(task_id="task-1", question=request.query,
+                purpose="Answer the approved objective in one evidence pass, including material limitations.",
+                source_ids=[manifest.documents[0].doc_id],
+                allowed_tools=["keyword_search", "read_document_range"], max_actions=6)]
         return tasks
 
 
@@ -140,6 +170,7 @@ class ModelResearchPlanner:
         payload = dict(payload)
         if self.model.casefold().startswith("deepseek"):
             payload.setdefault("thinking", {"type": "enabled" if settings.LLM_THINKING_MODE == "enabled" else "disabled"})
+        payload = with_bailian_kimi_options(payload, model=self.model, api_base=self.api_base, effort="low")
         payload = with_completion_budget(payload, model=self.model)
         payload = apply_provider_options(payload, self.api_base)
         return post_completion(self.api_base, self.api_key, payload, self.timeout_seconds)

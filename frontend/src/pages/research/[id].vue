@@ -85,6 +85,17 @@ async function revise(revision: ResearchPlanRevisionRequest) {
   } catch (reason) { actionError.value = formatResearchError(reason) } finally { actionLoading.value = false }
 }
 
+async function retryReview() {
+  actionLoading.value = true
+  actionError.value = ''
+  try {
+    job.value = await api.retryReview(researchId.value)
+    restart()
+  }
+  catch (reason) { actionError.value = formatResearchError(reason) }
+  finally { actionLoading.value = false }
+}
+
 async function cancel() {
   actionLoading.value = true
   actionError.value = ''
@@ -353,14 +364,41 @@ const statusTitle = computed(() => {
                           Research failed
                         </h1><p class="mt-3 text-sm text-muted">
                           Failed stage: {{ progress?.error?.stage || job.failure_stage || job.current_stage }}
+                        <span v-if="job.protocol_version === 'research.discovery.v3'"> · Research v3</span>
+                          <span v-if="progress?.failed_target_id"> · Target {{ progress.failed_target_id }}</span>
                         </p><p class="mt-3 text-sm text-error">
                           {{ progress?.error?.message || 'Research failed. Please try again.' }}
-                        </p><div class="mt-6 flex justify-center gap-2">
+                        </p>
+                        <section v-if="progress?.budget_recovery_sources?.length || progress?.budget_recovery_gaps?.length"
+                                 class="mt-6 space-y-3 text-left">
+                          <h2 class="font-semibold">Research progress before the budget limit</h2>
+                          <p class="text-sm text-muted">The report did not complete release review. Any excerpts below are from verified source versions.</p>
+                          <div v-for="source in progress.budget_recovery_sources" :key="source.doc_id" class="rounded-lg border border-default p-3">
+                            <a :href="`/api/research/jobs/${encodeURIComponent(job.research_id)}/documents/${encodeURIComponent(source.doc_id)}/source`"
+                               target="_blank" rel="noopener noreferrer" class="text-sm font-medium underline">
+                              {{ source.doc_id }} · {{ source.locator }}
+                            </a>
+                            <blockquote class="mt-2 whitespace-pre-wrap break-words text-sm">{{ source.excerpt }}</blockquote>
+                          </div>
+                          <div v-if="progress?.budget_recovery_gaps?.length">
+                            <h3 class="text-sm font-semibold">Directions without verified findings</h3>
+                            <ul class="list-disc space-y-1 pl-5 text-sm">
+                              <li v-for="(gap, index) in progress.budget_recovery_gaps" :key="index">{{ gap }}</li>
+                            </ul>
+                          </div>
+                        </section>
+                        <div class="mt-6 flex justify-center gap-2">
                           <UButton
                             to="/research/new"
                             color="neutral"
                             variant="soft"
                             label="New research"
+                          /><UButton
+                            v-if="['coordinator_synthesis', 'review_report', 'repair_report'].includes(job.failure_stage ?? '') && !job.review_recovery_count &&
+                              ['ProxyError', 'ConnectionError', 'ConnectTimeout', 'ReadTimeout', 'ChunkedEncodingError'].includes(job.error_code ?? '')"
+                            :label="job.failure_stage === 'coordinator_synthesis' ? 'Retry report synthesis' : job.failure_stage === 'repair_report' ? 'Retry report revision' : 'Retry evidence review'"
+                            :loading="actionLoading"
+                            @click="retryReview"
                           /><UButton
                             label="Reload"
                             @click="restart"

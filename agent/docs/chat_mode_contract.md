@@ -22,11 +22,15 @@ separately installed MiniCheck weights. No broad answer-quality acceptance is cl
 
 ## Fast
 
-Identity/source checks → trusted Memory → deterministic source/file tools using
-the original question → one answer request → binding/citation/source checks → release.
+Identity/source checks → trusted Memory → resolve explicit follow-up references
+when possible → deterministic source/file tools → one answer request using the
+original question → binding/citation/source checks → release.
 
-- No rewriting, expansion, planning, model tool selection, generation repair,
-  title generation or post-turn model compaction. One HTTP attempt, no fallback.
+- Follow-up resolution is deterministic. Unclear references retain the original
+  retrieval query. No general expansion, planning, model tool selection,
+  generation repair or title generation. One HTTP attempt, no model fallback.
+- After a durable answer, Web can request rule-based snapshot compaction with
+  persistent Memory enabled. Compaction uses no generative model call.
 - Enterprise retrieval uses `search_direct`; Personal Library stays owner/KB
   scoped. Trusted `retrieval_sources` selects source kinds, never grants.
   Selected files and explicitly selected sources are mandatory. An empty

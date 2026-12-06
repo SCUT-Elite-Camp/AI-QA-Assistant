@@ -230,3 +230,35 @@ def test_retired_fact_commands_follow_the_normal_model_path(query):
     assert turn.response.answer == "A normal model response."
     assert len(model.calls) == 1
     assert executor.calls == []
+
+
+@pytest.mark.parametrize(("previous", "question", "expected"), [
+    ('Explain Multi-Query Fusion in "Preliminary Ideas".',
+     "What is the main purpose of that feature, based on the same document?",
+     "What is the main purpose of Multi-Query Fusion, based on Preliminary Ideas?"),
+    ("Compare Multi-Query Fusion and Hybrid Retrieval in Preliminary Ideas.",
+     "What is the main purpose of that feature?", None),
+    ("Explain Multi-Query Fusion in Preliminary Ideas.",
+     "What does the Answer Generation section say instead?", None),
+    ("Explain Multi-Query Fusion in Preliminary Ideas.",
+     "What is hybrid search?", None),
+    ("", "What is the main purpose of that feature?", None),
+])
+def test_fast_resolves_only_unambiguous_followups(previous, question, expected):
+    from agent.memory.coordinator import MemoryView
+    from agent.schemas.chat import MemoryMessage
+
+    history = (MemoryMessage(id="previous", sequence=1, revision=1,
+                             role="user", content=previous),) if previous else ()
+    model, executor = Model(), Executor()
+    pipeline = FastPipeline(
+        llm=model, executor=executor,
+        memory=SimpleNamespace(prepare=lambda _: MemoryView(history=history)),
+        citations=CitationChecker(),
+    )
+    turn = pipeline.run(ChatRequest(query=question), trace_id="followup")
+    assert turn.response.status == "success"
+    assert executor.calls[0]["arguments"]["query"] == (expected or question)
+    assert turn.plan.standalone_query == (expected or question)
+    assert "Original question:\n" + question in model.calls[0][0][-1]["content"]
+    assert len(model.calls) == len(executor.calls) == 1

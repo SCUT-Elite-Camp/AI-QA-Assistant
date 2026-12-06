@@ -40,6 +40,7 @@ STAGE_PROGRESS = {"created": 2, "planning": 10, "awaiting_approval": 15, "ready"
 _SAFE_ERROR_MESSAGES = {
     "research_cost_window_exceeded": "Research reached the shared model spending window. No unreviewed report was released; starting another job will not reset this allowance.",
     "research_completion_budget_exceeded": "Research reached its approved completion budget. Verified work is retained; no unreviewed report was released.",
+    "research_runtime_budget_exceeded": "Research reached its approved time limit before review and publication could finish.",
     "ResearchReviewRejected": "Research could not produce an independently approved report. See exploration and review details; no final report was released.",
     "ResearchTeamProtocolError": "A research agent could not return a valid, evidence-bound result.",
     "ResearchTokenBudgetExceeded": "Research stopped at its approved model token budget. No unreviewed report was released.",
@@ -99,8 +100,16 @@ class ResearchProgressService:
         if job.plan_version and self.repository.get_plan(research_id, job.plan_version).execution_mode in {"coordinator", "discovery"}:
             actions = sum(s.action in {"read", "search"} for s in self.repository.list_team_entities("agent_step", research_id))
             metrics = metrics.model_copy(update={"actions_used": actions, "tool_calls": actions})
+        v3 = job.protocol_version == "research.discovery.v3"
+        target_steps = self.repository.list_team_entities("agent_step", research_id) if v3 else []
+        last_failure = next((step for step in reversed(target_steps) if step.action == "v3_feedback"), None)
         return ResearchProgress(
             research_id=research_id,
+            protocol_version=job.protocol_version,
+            accepted_targets=sum(step.action == "v3_delivery" for step in target_steps) if v3 else None,
+            failed_target_id=(last_failure.detail.get("target_id")
+                              if job.status == ResearchJobStatus.FAILED and last_failure
+                              and last_failure.detail.get("code") == job.error_code else None),
             status=job.status,
             result_status=job.result_status,
             current_stage=current_stage,

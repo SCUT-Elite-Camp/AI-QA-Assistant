@@ -83,20 +83,6 @@ function conflictingPlanResponse (request: {
 }
 
 describe('post-turn compaction', () => {
-  it('never starts an additional summary generation after a Fast turn', async () => {
-    const fixture = await createPersistedTurnFixture()
-    await fixture.db.update(fixture.tables.chats).set({ weightMode: 'fast' }).where(eq(fixture.tables.chats.id, fixture.handoff.chatId))
-    const { compactAfterSuccessfulAssistantPersistence } = await import('../../server/utils/postTurnCompaction')
-    const fetchFn = vi.fn()
-    await expect(compactAfterSuccessfulAssistantPersistence(fixture.db, fixture.handoff, { environment, fetchFn }))
-      .resolves.toBe('not_needed')
-    expect(fetchFn).not.toHaveBeenCalled()
-    // The turn's selected mode still wins if the chat mode changes meanwhile.
-    await fixture.db.update(fixture.tables.chats).set({ weightMode: 'thinking' }).where(eq(fixture.tables.chats.id, fixture.handoff.chatId))
-    await expect(compactAfterSuccessfulAssistantPersistence(fixture.db, fixture.handoff, { environment, fetchFn, executionMode: 'fast' }))
-      .resolves.toBe('not_needed')
-    expect(fetchFn).not.toHaveBeenCalled()
-  })
   it('does not read or call Agent compaction when persistent Memory is disabled', async () => {
     const fixture = await createPersistedTurnFixture()
     const { compactAfterSuccessfulAssistantPersistence } = await import('../../server/utils/postTurnCompaction')
@@ -109,8 +95,9 @@ describe('post-turn compaction', () => {
     expect(fetchFn).not.toHaveBeenCalled()
   })
 
-  it('applies the Agent plan after the assistant turn is already persisted', async () => {
+  it('applies the Agent plan after a Fast assistant turn is already persisted', async () => {
     const fixture = await createPersistedTurnFixture()
+    await fixture.db.update(fixture.tables.chats).set({ weightMode: 'fast' }).where(eq(fixture.tables.chats.id, fixture.handoff.chatId))
     const { compactAfterSuccessfulAssistantPersistence } = await import('../../server/utils/postTurnCompaction')
     const { buildPersistentMemoryContext } = await import('../../server/utils/persistentMemoryContext')
     const { appendMessage, createCurrentMessageHandoff } = await import('../../server/utils/messageLifecycle')

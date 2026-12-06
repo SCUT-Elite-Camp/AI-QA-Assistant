@@ -8,9 +8,23 @@ class ReportContent:
 
     @staticmethod
     def _editable_blocks(content: str) -> list[dict]:
-        sections = re.split(r"(?m)^#{1,6}\s+[^\n]*\n?", content)
-        paragraphs = [block.strip() for section in sections for block in section.split("\n\n") if block.strip()]
-        return [{"block_id": index, "text": block} for index, block in enumerate(paragraphs)]
+        return [{"block_id": b["block_id"], "text": b["text"]}
+                for b in ReportContent.blocks_with_positions(content)]
+
+    @staticmethod
+    def blocks_with_positions(content: str) -> list[dict]:
+        headings = list(re.finditer(r"(?m)^#{1,6}[ \t]+[^\n]*\n?", content))
+        boundaries = zip([0, *(h.end() for h in headings)], [*(h.start() for h in headings), len(content)])
+        blocks = []
+        for first, last in boundaries:
+            cursor = first
+            for paragraph in content[first:last].split("\n\n"):
+                text = paragraph.strip()
+                if text:
+                    start = cursor + len(paragraph) - len(paragraph.lstrip())
+                    blocks.append({"block_id": len(blocks), "text": text, "start": start, "end": start + len(text)})
+                cursor += len(paragraph) + 2
+        return blocks
 
     @staticmethod
     def _apply_grounding_edits(content: str, raw: str) -> str:

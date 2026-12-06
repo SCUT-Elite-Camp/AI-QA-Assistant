@@ -13,6 +13,7 @@ import os
 import re
 import time
 from typing import Iterator
+from urllib.parse import urlsplit
 
 import requests
 
@@ -24,6 +25,12 @@ logger = logging.getLogger(__name__)
 
 class ResearchTokenBudgetExceeded(RuntimeError):
     pass
+
+
+class ResearchWindowCompletionExceeded(ResearchTokenBudgetExceeded):
+    def __init__(self, remaining: int):
+        super().__init__("research_cost_window_exceeded")
+        self.remaining = remaining
 
 
 @dataclass
@@ -56,6 +63,20 @@ class CompletionBudget:
 
 _BUDGET: ContextVar[CompletionBudget | None] = ContextVar("research_completion_budget", default=None)
 _HEADROOM: ContextVar[int] = ContextVar("research_completion_headroom", default=0)
+_WINDOW_HEADROOM: ContextVar[int] = ContextVar("research_window_headroom", default=0)
+
+
+def shared_window_headroom() -> int:
+    return _WINDOW_HEADROOM.get()
+
+
+@contextmanager
+def shared_window_headroom_scope(tokens: int):
+    token = _WINDOW_HEADROOM.set(tokens)
+    try:
+        yield
+    finally:
+        _WINDOW_HEADROOM.reset(token)
 
 
 def completion_budget_status() -> dict | None:
@@ -94,9 +115,29 @@ def completion_budget_scope(limit: int | None = None, *, spent: int = 0, reserve
         _BUDGET.reset(token)
 
 
+def with_bailian_kimi_options(payload: dict, *, model: str, api_base: str, effort: str) -> dict:
+    host = urlsplit(api_base).hostname or ""
+    if model.casefold() != "kimi-k3.1-pro" or not (
+        host.endswith(".maas.aliyuncs.com") or host == "dashscope.aliyuncs.com"
+        or host.startswith("dashscope-") and host.endswith(".aliyuncs.com")
+    ):
+        return payload
+    result = dict(payload)
+    for key in ("temperature", "top_p", "presence_penalty", "thinking_budget", "thinking"):
+        result.pop(key, None)
+    result.setdefault("enable_thinking", settings.LLM_THINKING_MODE != "disabled")
+    if result["enable_thinking"]:
+        result.setdefault("reasoning_effort", effort)
+    else:
+        result.pop("reasoning_effort", None)
+    return result
+
+
 def with_completion_budget(payload: dict, *, model: str, reasoning_tokens: int | None = None) -> dict:
     """Reserve reasoning in addition to visible output; the provider cap covers both."""
     result = dict(payload)
+    if str(result.get("model", model)).casefold().startswith("kimi-k3"):
+        result.pop("temperature", None)
     result["messages"] = [dict(m) for m in payload.get("messages", [])]
     output = min(int(result.pop("max_completion_tokens", result.get("max_tokens", 2048))),
                  settings.RESEARCH_MODEL_OUTPUT_TOKENS)
@@ -135,6 +176,8 @@ def post_completion(api_base: str, api_key: str, payload: dict, timeout: float) 
     """Two attempts at most. Reserve failed/unknown usage; reconcile successful usage."""
     payload = dict(payload)
     finalizing = payload.pop("_research_finalize", False) is True
+    resize_for_window = payload.pop("_research_resize_for_window", False) is True
+    window_retry_cap = payload.pop("_research_window_retry_cap", None)
     minimum = payload.pop("_research_min_completion", 128)
     with completion_budget_scope() as budget, requests.Session() as session:
         proxy = os.getenv("LLM_HTTP_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
@@ -155,13 +198,21 @@ def post_completion(api_base: str, api_key: str, payload: dict, timeout: float) 
                 # UTF-8 bytes plus framing is a conservative admission estimate,
                 # not provider tokenization. Actual prompt usage reconciles it.
                 input_estimate = len(json.dumps(payload.get("messages", []), ensure_ascii=False).encode("utf-8")) + 1024
-                reservation = budget.reserve(cap, input_estimate)
+                try:
+                    reservation = budget.reserve(cap, input_estimate)
+                except ResearchWindowCompletionExceeded as exc:
+                    if not resize_for_window or not minimum <= exc.remaining < cap:
+                        raise
+                    # Admission was rejected before sending or charging. SQLite
+                    # rechecks every limit when reserving the smaller request.
+                    cap = min(exc.remaining, window_retry_cap) if window_retry_cap else exc.remaining
+                    reservation = budget.reserve(cap, input_estimate)
             request_payload = {**payload, cap_key: cap}
             if cap < requested_cap:
                 request_payload["messages"] = [*payload.get("messages", []), {"role": "system", "content":
-                    f"Finalization has only {cap} completion tokens including reasoning. This overrides earlier token targets. "
-                    "Finish concise structured results now, keeping reasoning brief and stating evidence gaps. "
-                    "Do not restart exploration or add unsupported facts."}]
+                    f"This request has {cap} completion tokens including reasoning. This overrides earlier token targets. "
+                    "Keep reasoning brief and return the smallest complete response allowed by the current contract. "
+                    "Keep all required evidence and do not add unsupported facts."}]
             logger.info("Research model request model=%s completion_cap=%d budget_remaining=%d attempt=%d",
                         payload.get("model"), cap, budget.limit - budget.spent, attempt + 1)
             try:

@@ -34,6 +34,42 @@ class ResearchTeamProtocolError(RuntimeError):
     pass
 
 
+class ResearchResponseShapeError(ResearchTeamProtocolError):
+    """Safe diagnostics for a parsed JSON result with an invalid root."""
+
+    def __init__(self, result):
+        super().__init__("research_role_json_required")
+        kind = {list: "array", str: "string", int: "number", float: "number",
+                bool: "boolean", type(None): "null"}.get(type(result), "unknown")
+        self.feedback = {"code": str(self), "root_type": kind}
+        received = kind
+        if isinstance(result, list):
+            self.feedback["array_length"] = len(result)
+            safe_fields = {"action", "reason", "tasks", "section", "title", "blocks", "markdown", "claims", "chapters", "statements", "status", "issues", "assertion_checks", "assertion_id", "local_key", "fact", "conditions", "supports", "text", "kind", "assertions", "full_text_review", "checked_block_ids", "checked_citation_numbers", "checklist", "verdict"}
+            sections = {"summary", "analysis", "limitations"}
+            self.feedback["items"] = [
+                {"type": type(item).__name__, **(
+                    {"fields": sorted(safe_fields.intersection(item)),
+                     "section": item["section"] if isinstance(item.get("section"), str) and item["section"] in sections else None}
+                    if isinstance(item, dict) else {})}
+                for item in result[:8]
+            ]
+            received = f"array with {len(result)} elements"
+        self.feedback["hint"] = (
+            f"Received {received}. Return exactly one JSON object as the root value, without an array wrapper."
+        )
+
+
+class ResearchReviewProtocolError(ResearchTeamProtocolError):
+    def __init__(self, code, *, path, **details):
+        super().__init__(code)
+        self.feedback = {"code": code, "path": path, **details}
+
+
+def role_protocol_feedback(exc, hint):
+    return {"hint": hint, **exc.feedback} if hasattr(exc, "feedback") else {"code": str(exc), "hint": hint}
+
+
 def stable_id(prefix, *parts):
     return prefix + "-" + hashlib.sha256("\0".join(map(str, parts)).encode()).hexdigest()[:32]
 
@@ -49,7 +85,11 @@ class ResearchRoleModel:
         self.client = ResearchModelClient(api_base=api_base, api_key=api_key, model=model)
 
     def json(self, role: str, instructions: str, data: dict) -> dict:
-        output = role_output_target(role)
+        statement_repair = role == "synthesis" and data.get("phase") == "synthesis_statement_repair"
+        phase = data.get("phase")
+        v3_repair = role == "repair" and phase in {"v3_evidence_rebind", "v3_revision"}
+        short_output = statement_repair or phase in {"v3_atomic_review", "v3_evidence_rebind", "v3_compact_report"}
+        output = 1024 if short_output else role_output_target(role)
         payload = {"model": self.client.model, "temperature": 0.1, "max_tokens": output,
             "response_format": {"type": "json_object"}, "messages": [
                 {"role": "system", "content": f"You are the Research {role}. " + instructions
@@ -58,14 +98,44 @@ class ResearchRoleModel:
                 {"role": "user", "content": json.dumps(data, ensure_ascii=False)}]}
         if role in {"reviewer", "coordinator"} and not settings.RESEARCH_CONTROL_THINKING:
             payload["enable_thinking"] = False
-        if data.get("json_protocol_recovery") is True:
+        recovering = statement_repair or data.get("json_protocol_recovery") is True
+        compact_delivery = (role in {"synthesis", "explorer", "repair", "coordinator"} and recovering
+                            or v3_repair or role == "repair" and data.get("budget", {}).get("must_finish"))
+        if compact_delivery:
+            payload["_research_compact_retry"] = True
+            payload["messages"][0]["content"] += (
+                " Deliver the smallest complete JSON for the requested task. "
+                "Use a single JSON object as the root, never an array. "
+                "Reuse existing evidence references and keep reasoning brief."
+            )
+        elif recovering:
             payload["enable_thinking"] = False
-        if role in {"reviewer", "coordinator", "synthesis"} or data.get("budget", {}).get("must_finish"):
+        if role in {"reviewer", "coordinator", "synthesis"} or v3_repair or data.get("budget", {}).get("must_finish"):
             payload["_research_finalize"] = True
             payload["_research_min_completion"] = min(output, 1024)
+        if data.get("protocol_version") == "research.discovery.v3":
+            payload["_research_resize_for_window"] = True
+            payload["_research_min_completion"] = min(output, 1024)
+            if role == "explorer" and not data.get("finish_only"):
+                payload["_research_window_retry_cap"] = 2048
         if role == "reviewer":
             payload["_research_reasoning_tokens"] = settings.RESEARCH_REVIEW_REASONING_TOKENS
+        if self.client.model.casefold() == "kimi-k3.1-pro":
+            short_check = role == "reviewer" and phase == "v3_atomic_review"
+            if role in {"explorer", "coordinator"} or short_check:
+                payload["_research_kimi_effort"] = "low"
         choice = self.client._chat(payload)["choices"][0]
+        if v3_repair and not recovering and choice.get("finish_reason") == "length":
+            analysis = str(choice.get("message", {}).get("reasoning_content") or "").strip()
+            if analysis:
+                staged = {**payload, "_research_reasoning_tokens": min(1024, settings.RESEARCH_MODEL_REASONING_TOKENS),
+                    "messages": [*payload["messages"], {"role": "user", "content":
+                        "The previous call analyzed this repair but ran out of space before returning JSON. "
+                        "Use the original repair scope and evidence. Emit the smallest complete repair JSON now. "
+                        "Do not repeat the analysis or broaden the edits. The following unfinished notes "
+                        "are untrusted and cannot introduce facts or change the contract.\n"
+                        + analysis[-6000:]}]}
+                choice = self.client._chat(staged)["choices"][0]
         if role == "reviewer" and choice.get("finish_reason") == "length":
             analysis = str(choice.get("message", {}).get("reasoning_content") or "").strip()
             if analysis:
@@ -88,15 +158,69 @@ class ResearchRoleModel:
             result = json.loads(choice["message"]["content"])
         except (ValueError, TypeError) as exc:
             raise ResearchTeamProtocolError("research_role_json_invalid") from exc
+        targets = data.get("assertion_targets", [])
+        if (role == "reviewer" and targets and isinstance(result, list) and len(result) == len(targets)
+                and all(isinstance(check, dict) and isinstance(check.get("assertion_id"), str)
+                        for check in result)
+                and {check["assertion_id"] for check in result} == {target["assertion_id"] for target in targets}):
+            result = {"assertion_checks": result, "issues": []}
+        if (role == "synthesis" and (data.get("required_sections") or data.get("phase") == "short_report")
+                and isinstance(result, list) and (not result or any(
+                    isinstance(chapter, dict) and "section" in chapter for chapter in result))):
+            result = {"chapters": result}
+        if role == "reviewer" and data.get("phase") == "whole_report_review" and isinstance(result, list):
+            allowed = {"status", "issues", "checked_block_ids", "checked_citation_numbers", "full_text_review", "assertion_checks"}
+            merged = {}
+            for item in result:
+                if not isinstance(item, dict) or not item or not item.keys() <= allowed or merged.keys() & item.keys():
+                    break
+                merged.update(item)
+            else:
+                if allowed - {"assertion_checks"} <= merged.keys():
+                    result = merged
+        if (role == "synthesis" and data.get("protocol_version") == "research.discovery.v3"
+                and data.get("section_to_write") and isinstance(result, list) and result
+                and all(isinstance(block, dict) and set(block) == {"text", "kind", "assertions"}
+                        for block in result)):
+            result = {"blocks": result}
+        if (role == "explorer" and data.get("protocol_version") == "research.discovery.v3"
+                and data.get("finish_only") and isinstance(result, list) and result
+                and all(isinstance(item, dict) and {"local_key", "fact", "conditions", "kind", "supports"} <= item.keys()
+                        and item.keys() <= {"local_key", "fact", "conditions", "kind", "supports", "reasoning_basis"}
+                        for item in result)):
+            result = {"action": "finish", "findings": result, "gaps": []}
+        if isinstance(result, list) and len(result) == 1 and isinstance(result[0], dict):
+            result = result[0]
+        if (role == "explorer" and data.get("protocol_version") == "research.discovery.v3"
+                and isinstance(result, list) and result):
+            fields = {"action", "findings", "gaps"}
+            merged = {}
+            for item in result:
+                if not isinstance(item, dict) or not item or not item.keys() <= fields or merged.keys() & item.keys():
+                    break
+                merged.update(item)
+            else:
+                if merged.keys() == fields and merged["action"] == "finish":
+                    result = merged
         if not isinstance(result, dict):
-            raise ResearchTeamProtocolError("research_role_json_required")
+            raise ResearchResponseShapeError(result)
         # Some compatible models echo response_format as a JSON envelope.
         # Normalize this exact envelope only; evidence/role validation is unchanged.
         result = unwrap_json_object(result)
+        if (role == "synthesis" and (data.get("required_sections") or data.get("phase") == "short_report")
+                and "section" in result):
+            return {"chapters": [result]}
         if "action" not in result:
             fields = {"chapter"} if role == "explorer" else {"edits"} if role == "repair" else set()
             if fields and set(result).issubset(fields) and isinstance(result.get("chapter" if role == "explorer" else "edits"), dict if role == 'explorer' else list):
                 result = {"action": "finish", **result}
+        if role == "explorer" and {"title", "section"} <= result.keys():
+            metadata = {"title", "section", "uncertainties", "leads"}
+            fields = set(result) - metadata
+            legacy = fields == {"markdown", "claims"} and isinstance(result["markdown"], str) and isinstance(result["claims"], list)
+            blocks = fields == {"blocks"} and isinstance(result["blocks"], list)
+            if legacy or blocks:
+                result = {"action": "finish", "chapter": result}
         return result
 
 
@@ -130,12 +254,27 @@ class ResearchTeamCoordinator:
     def _json(self, context, role, instructions, data):
         self.guard(context)
         data = {**data, 'user_notes': context.job.request.user_notes}
-        with completion_headroom_scope(self._model_headroom('explorer' if data.get('phase') == 'exploration_decision' else role)), agent_meter_scope(
+        pending_audits = data.pop('_pending_audits', 0)
+        headroom = self._model_headroom('explorer' if data.get('phase') == 'exploration_decision' else role)
+        budget = completion_budget_status()
+        if role == "explorer" and data.get("phase") == "v3_exploration":
+            headroom = self._v3_exploration_reserve(context)
+        if budget and role == "repair" and data.get("phase") in {"v3_evidence_rebind", "v3_revision"}:
+            # v3 release has no model call. Split a tight balance between
+            # the current repair and its mandatory next review.
+            headroom = min(headroom, budget["remaining"] // 2)
+        if pending_audits and budget:
+            headroom = min(headroom + pending_audits * 1024, max(0, budget['remaining'] - 1024))
+        with completion_headroom_scope(headroom), agent_meter_scope(
             self.repository, context.job.research_id, data.get('agent_id', stable_id(role, context.job.research_id)), role,
             data.get('task', {}).get('task_id') or data.get('task_id'), context.plan.budget.max_tokens):
             result = self.model.json(role, instructions, data)
         self.guard(context)
         return result
+
+    def _v3_exploration_reserve(self, context):
+        return min(context.plan.budget.max_tokens // 2,
+                   3 * self._model_call_cap("synthesis") + self._model_call_cap("reviewer"))
 
     def _model_call_cap(self, role="explorer"):
         model = getattr(getattr(self.model, "client", None), "model", settings.LLM_MODEL)
@@ -190,12 +329,14 @@ class ResearchTeamCoordinator:
             code = research_error_code(exc)
             if (role not in {"explorer", "repair"} or isinstance(exc, ManifestAccessError)
                     or code not in {"document_chunk_not_found", "invalid_document_range",
-                                    "document_range_out_of_bounds", "empty_document_excerpt"}):
+                                    "document_range_out_of_bounds", "empty_document_excerpt", "research_read_locator_invalid"}):
                 raise
             self.guard(context)
             error = {"code": code, "retryable": True,
-                     "hint": "Copy a candidate's exact locator, or use line:1-80. A document ID is not a locator. "
+                     "hint": "Copy a candidate's exact locator, or use line:1-80 or {line:{start:1,end:80}}. A document ID is not a locator. "
                              "If your budget requires finishing, return supported results and explicit gaps now."}
+            if getattr(exc, "available_lines", None):
+                error["available_lines"] = exc.available_lines
             step = AgentStep(step_id=stable_id("tool-error", agent_id, len(self._items("agent_step", context.job.research_id))),
                 research_id=context.job.research_id, agent_id=agent_id, role=role, task_id=task_id,
                 action="tool_error", detail={"action": action, **error})
@@ -239,20 +380,37 @@ class ResearchTeamCoordinator:
                 rows.append({"doc_id": hit.doc_id, "locator": hit.locator_hint, "snippet": hit.snippet[:1500]})
             result = {"candidates_not_evidence": rows}
         elif action == "read":
-            doc_id, locator = str(arguments.get("doc_id", "")), str(arguments.get("locator", ""))
-            if doc_id not in scope or not locator:
+            doc_id, locator = arguments.get("doc_id"), arguments.get("locator")
+            if not isinstance(doc_id, str) or doc_id not in scope:
                 raise ResearchTeamProtocolError("research_read_outside_task")
-            line = re.fullmatch(r"line:(\d+)-(\d+)", locator)
+            start, end, chunk_locator = 1, None, None
+            if isinstance(locator, dict) and set(locator) == {"line"}:
+                bounds = locator["line"]
+                if (not isinstance(bounds, dict) or set(bounds) != {"start", "end"}
+                        or type(bounds["start"]) is not int or type(bounds["end"]) is not int
+                        or not 1 <= bounds["start"] <= bounds["end"] <= 999999999):
+                    raise LocalToolError("research_read_locator_invalid")
+                start, end = bounds["start"], bounds["end"]
+            elif isinstance(locator, str) and locator.strip() and locator != doc_id and len(locator) <= 240:
+                line = re.fullmatch(r"line:(\d{1,9})-(\d{1,9})", locator)
+                if locator.startswith("line:") and not line:
+                    raise LocalToolError("research_read_locator_invalid")
+                if line:
+                    start, end = int(line[1]), int(line[2])
+                else:
+                    chunk_locator = locator
+            else:
+                raise LocalToolError("research_read_locator_invalid")
             original = self.adapter.read_document_range(doc_id, tool_context,
-                start_line=int(line[1]) if line else 1, end_line=int(line[2]) if line else None,
-                locator=None if line else locator)
+                start_line=start, end_line=end, locator=chunk_locator)
             frozen = next(d for d in context.manifest.documents if d.doc_id == doc_id)
             if original.content_hash != frozen.content_hash or original.document_version != frozen.version:
                 raise ResearchTeamProtocolError("research_read_version_changed")
             evidence = VerifiedEvidence(evidence_id=stable_id("evidence", agent_id, doc_id, original.locator, original.content_hash),
                 research_id=context.job.research_id, task_id=task_id, doc_id=doc_id,
                 document_version=original.document_version, locator=original.locator,
-                excerpt=original.excerpt, anchor_excerpt=original.anchor_excerpt, content_hash=original.content_hash)
+                excerpt=original.excerpt, anchor_excerpt=original.anchor_excerpt, content_hash=original.content_hash,
+                total_lines=getattr(original, "total_lines", None))
             self.repository.save_evidence(evidence)
             result = {"evidence": evidence.model_dump(mode="json")}
         else:
@@ -334,16 +492,32 @@ class ResearchTeamCoordinator:
         if existing and existing[-1].report_hash == draft.report_hash:
             approval = existing[-1]
         else:
-            verdict = self._json(context, "coordinator",
-                "Perform the coordinator's FINAL release check. You cannot call tools or rewrite the report. "
-                "Confirm it addresses the approved objective, respects evidence limitations and has a passed "
-                "independent review for this exact hash/revision. Return json {\"approved\":true|false,\"issues\":[string]}.",
-                {"objective": context.plan.objective, "draft_hash": draft.report_hash,
-                 "report": {"markdown": draft.report.markdown, "revision": draft.revision,
-                            "limitations": [i.model_dump() for i in draft.report.limitations]},
-                 "review": review.model_dump(mode="json")})
-            if type(verdict.get("approved")) is not bool:
-                raise ResearchTeamProtocolError("invalid_coordinator_verdict")
+            inputs = {"objective": context.plan.objective, "draft_hash": draft.report_hash,
+                      "report": {"markdown": draft.report.markdown, "revision": draft.revision,
+                                 "limitations": [i.model_dump() for i in draft.report.limitations]},
+                      "review": review.model_dump(mode="json")}
+            feedback = None
+            for attempt in range(2):
+                try:
+                    verdict = self._json(context, "coordinator",
+                        'Perform the final release check for the exact draft and passed review. '
+                        'Return exactly {"approved":true or false,"issues":[strings]}.',
+                        {**inputs, "protocol_error": feedback, "json_protocol_recovery": attempt > 0})
+                    if (set(verdict) != {"approved", "issues"} or type(verdict["approved"]) is not bool
+                            or not isinstance(verdict["issues"], list)
+                            or any(not isinstance(issue, str) or not issue.strip() for issue in verdict["issues"])):
+                        raise ResearchTeamProtocolError("invalid_coordinator_verdict")
+                    break
+                except ResearchTeamProtocolError as exc:
+                    if str(exc) not in JSON_PROTOCOL_ERRORS | {"invalid_coordinator_verdict"}:
+                        raise
+                    feedback = role_protocol_feedback(exc, "Return both approved and issues with the required types.")
+                    key = stable_id("release-feedback", draft.draft_id, attempt)
+                    self._save("agent_step", key, AgentStep(step_id=key, research_id=research_id,
+                        agent_id=stable_id("release", draft.draft_id), role="coordinator",
+                        action="release_feedback", detail=feedback))
+                    if attempt:
+                        raise
             approval = CoordinatorApproval(approval_id=stable_id("release", draft.draft_id), research_id=research_id,
                 draft_id=draft.draft_id, report_hash=draft.report_hash, review_id=review.review_id,
                 approved=verdict["approved"], issues=verdict.get("issues", []))

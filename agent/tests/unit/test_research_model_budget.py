@@ -99,6 +99,43 @@ def test_provider_format_envelope_normalizes_without_inventing_evidence(monkeypa
     assert result == {'action': 'finish', 'chapter': {}}
 
 
+@pytest.mark.parametrize(("phase", "expected_cap"), [("v3_revision", 2200), ("v3_evidence_rebind", 1024)])
+def test_v3_repair_can_use_remaining_budget_without_spending_review_reserve(monkeypatch, phase, expected_cap):
+    from deep_research.team import ResearchRoleModel
+
+    monkeypatch.setattr(settings, "LLM_THINKING_MODE", "disabled")
+    model = ResearchRoleModel(api_base="https://model.test/v1", api_key="test", model="plain-test")
+    sent = []
+    monkeypatch.setattr(requests.Session, "post", lambda _, url, **kwargs:
+        sent.append(kwargs["json"]) or response(**choice("{}"), usage={"completion_tokens": 20}))
+    with completion_budget_scope(4000, spent=800), completion_headroom_scope(1000):
+        assert model.json("repair", "Repair the located issue.", {"phase": phase}) == {}
+        assert completion_budget_status()["remaining"] == 3180
+    assert sent[0]["max_tokens"] == expected_cap
+
+
+def test_truncated_v3_repair_continues_with_the_original_scope(monkeypatch):
+    from deep_research.team import ResearchRoleModel
+
+    model = ResearchRoleModel(api_base="https://model.test/v1", api_key="test", model="plain-test")
+    sent = []
+
+    def chat(payload):
+        sent.append(payload)
+        if len(sent) == 1:
+            return {"choices": [{"finish_reason": "length", "message": {
+                "content": "", "reasoning_content": "Keep the two source conditions."}}]}
+        return choice('{"replacements":[]}')
+
+    monkeypatch.setattr(model.client, "_chat", chat)
+    assert model.json("repair", "Return the scoped repair JSON.",
+                      {"phase": "v3_revision", "blocks": {"1": "Original paragraph."}}) == {"replacements": []}
+    assert len(sent) == 2
+    assert sent[1]["messages"][:-1] == sent[0]["messages"]
+    assert "Keep the two source conditions." in sent[1]["messages"][-1]["content"]
+    assert sent[1]["_research_reasoning_tokens"] <= 1024
+
+
 def test_truncated_reviewer_stages_verdict_with_reasoning_and_original_inputs_preserved(monkeypatch):
     from deep_research.team import ResearchRoleModel
     monkeypatch.setattr(settings, 'RESEARCH_CONTROL_THINKING', True)
@@ -251,3 +288,129 @@ def test_staged_incomplete_section_is_never_assembled_as_success(monkeypatch):
     monkeypatch.setattr(client, '_chat', lambda _: next(replies))
     with pytest.raises(ValueError, match='research_staged_section_incomplete'):
         client._report_completion({'messages': []}, 'en-US')
+
+
+def test_explorer_normalizes_only_an_unambiguous_flat_chapter(monkeypatch):
+    import json
+    from deep_research.team import ResearchRoleModel
+
+    model = ResearchRoleModel(api_base='https://model.test', api_key='test', model='qwen-test')
+    flat = {'title': 'Findings', 'section': 'analysis', 'markdown': 'Result.', 'claims': []}
+    response = dict(flat)
+    monkeypatch.setattr(model.client, '_chat', lambda _: {
+        'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(response)}}],
+    })
+    assert model.json('explorer', 'Write a chapter.', {}) == {'action': 'finish', 'chapter': flat}
+    response['action'] = 'read'
+    assert model.json('explorer', 'Write a chapter.', {}) == response
+
+@pytest.mark.parametrize('model, expected', [('kimi-k3.1-pro', None), ('kimi-k2.6', 0.1)])
+def test_kimi_k3_uses_provider_default_temperature(monkeypatch, model, expected):
+    client = ResearchModelClient(api_base='https://model.test/v1', api_key='test', model=model)
+    sent = []
+    monkeypatch.setattr('deep_research.model_client.post_completion', lambda base, key, payload, timeout:
+                        sent.append(payload) or {'choices': []})
+    payload = {'model': model, 'temperature': 0.1, 'max_tokens': 700,
+               'messages': [{'role': 'user', 'content': 'Return a supported summary.'}]}
+    client._chat(payload)
+    assert sent[0].get('temperature') == expected
+    assert payload['temperature'] == 0.1
+
+def test_kimi_k3_planning_uses_provider_default_temperature(monkeypatch):
+    from deep_research.planner import ModelResearchPlanner
+
+    planner = ModelResearchPlanner(api_base='https://model.test/v1', api_key='test', model='kimi-k3.1-pro')
+    sent = []
+    monkeypatch.setattr('deep_research.planner.post_completion', lambda base, key, payload, timeout:
+                        sent.append(payload) or {'choices': []})
+    planner._chat({'model': planner.model, 'temperature': 0.1, 'max_tokens': 700, 'messages': []})
+    assert 'temperature' not in sent[0]
+
+
+@pytest.mark.parametrize(("role", "phase", "enabled", "effort"), [
+    ("explorer", None, True, "low"),
+    ("reviewer", "v3_atomic_review", True, "low"),
+    ("reviewer", None, True, "medium"),
+    ("synthesis", "v3_compact_report", True, "medium"),
+    ("reviewer", "v3_atomic_review", False, None),
+])
+def test_bailian_kimi_research_options_follow_the_role(monkeypatch, role, phase, enabled, effort):
+    from deep_research.team import ResearchRoleModel
+
+    monkeypatch.setattr(settings, "RESEARCH_CONTROL_THINKING", enabled)
+    monkeypatch.setattr(settings, "LLM_THINKING_MODE", "")
+    model = ResearchRoleModel(api_base="https://fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                              api_key="test", model="kimi-k3.1-pro")
+    sent = []
+    monkeypatch.setattr("deep_research.model_client.post_completion",
+                        lambda base, key, payload, timeout: sent.append(payload) or choice("{}"))
+    model.json(role, "Return a JSON object.", {"phase": phase})
+    assert sent[0]["enable_thinking"] is enabled
+    assert sent[0].get("reasoning_effort") == effort
+    assert sent[0]["response_format"] == {"type": "json_object"}
+    assert {"temperature", "thinking_budget", "_research_kimi_effort"}.isdisjoint(sent[0])
+
+
+def test_bailian_kimi_planning_sets_low_effort_and_strips_unsupported_options(monkeypatch):
+    from deep_research.planner import ModelResearchPlanner
+
+    monkeypatch.setattr(settings, "LLM_THINKING_MODE", "")
+    planner = ModelResearchPlanner(api_base="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                                   api_key="test", model="kimi-k3.1-pro")
+    sent = []
+    monkeypatch.setattr("deep_research.planner.post_completion",
+                        lambda base, key, payload, timeout: sent.append(payload) or choice("{}"))
+    planner._chat({"model": planner.model, "max_tokens": 3072, "messages": [],
+                   "temperature": .1, "top_p": .5, "presence_penalty": 1, "thinking_budget": 512})
+    assert sent[0]["reasoning_effort"] == "low" and sent[0]["enable_thinking"] is True
+    assert {"temperature", "top_p", "presence_penalty", "thinking_budget"}.isdisjoint(sent[0])
+
+@pytest.mark.parametrize('model, base, expected', [
+    ('qwen-flash', 'https://model.test/v1', {'enable_thinking': False}),
+    ('deepseek-v4-pro', 'https://model.test/v1', {'thinking': {'type': 'disabled'}}),
+    ('example-model', 'https://openrouter.ai/api/v1', {'reasoning': {'enabled': False}}),
+    ('openai/gpt-oss-20b', 'https://api.groq.com/openai/v1', {'reasoning_effort': 'low'}),
+    ('example-model', 'https://model.test/v1', {}),
+    ('glm-5-4-261123', 'https://ark.cn-beijing.volces.com/api/v3', {'thinking': {'type': 'disabled'}}),
+    ('glm-5.4', 'https://fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', {'enable_thinking': True}),
+    ('glm-5-4-261123', 'https://model.test/v1', {}),
+])
+def test_synthesis_retry_uses_only_supported_thinking_controls(monkeypatch, model, base, expected):
+    monkeypatch.setattr(settings, 'LLM_THINKING_MODE', 'enabled')
+    client = ResearchModelClient(api_base=base, api_key='test', model=model)
+    sent = []
+    monkeypatch.setattr('deep_research.model_client.post_completion', lambda base, key, payload, timeout:
+                        sent.append(payload) or {'choices': []})
+    client._chat({'model': model, '_research_compact_retry': True, 'max_tokens': 700, 'messages': []})
+    controls = {'enable_thinking', 'thinking', 'reasoning', 'reasoning_effort'}
+    assert {k: v for k, v in sent[0].items() if k in controls} == expected
+    assert '_research_compact_retry' not in sent[0]
+
+@pytest.mark.parametrize('value, kind, length', [
+    ([], 'array', 0), ([{}, {}], 'array', 2), ([[{}]], 'array', 1),
+    ('private text', 'string', None), (None, 'null', None), (True, 'boolean', None), (4, 'number', None),
+])
+def test_role_rejects_ambiguous_or_scalar_json_with_safe_shape_feedback(monkeypatch, value, kind, length):
+    import json
+    from deep_research.team import ResearchRoleModel, ResearchResponseShapeError
+
+    model = ResearchRoleModel(api_base='https://model.test/v1', api_key='test', model='example-model')
+    monkeypatch.setattr(model.client, '_chat', lambda payload:
+                        {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(value)}}]})
+    with pytest.raises(ResearchResponseShapeError, match='research_role_json_required') as exc:
+        model.json('explorer', 'Return json.', {})
+    assert exc.value.feedback['root_type'] == kind
+    assert exc.value.feedback.get('array_length') == length
+    assert 'private text' not in repr(exc.value.feedback)
+
+@pytest.mark.parametrize('role, phase', [('coordinator', 'exploration_decision'), ('synthesis', None)])
+def test_three_chapter_array_not_accepted_outside_short_report(monkeypatch, role, phase):
+    import json
+    from deep_research.team import ResearchRoleModel, ResearchResponseShapeError
+
+    model = ResearchRoleModel(api_base='https://model.test/v1', api_key='test', model='example-model')
+    chapters = [{'section': section} for section in ('summary', 'analysis', 'limitations')]
+    monkeypatch.setattr(model.client, '_chat', lambda payload:
+                        {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(chapters)}}]})
+    with pytest.raises(ResearchResponseShapeError, match='research_role_json_required'):
+        model.json(role, 'Return json.', {'phase': phase})

@@ -917,7 +917,7 @@ class SQLiteResearchRepository:
 
     def reserve_model_tokens(self, research_id: str, tokens: int, limit: int, *, input_tokens: int = 0,
                             phase: str = "execution") -> str:
-        from .model_budget import ResearchTokenBudgetExceeded
+        from .model_budget import ResearchTokenBudgetExceeded, ResearchWindowCompletionExceeded, shared_window_headroom
         from agent.config.settings import settings
         if tokens < 1 or input_tokens < 0 or phase not in {"planning", "execution"}:
             raise ValueError("invalid_model_reservation")
@@ -930,10 +930,13 @@ class SQLiteResearchRepository:
                 if spent + tokens > limit:
                     raise ResearchTokenBudgetExceeded("research_completion_budget_exceeded")
                 window = self.model_window_usage()
-                if (window["completion_tokens_committed"] + tokens > settings.RESEARCH_WINDOW_COMPLETION_TOKENS
-                        or window["input_tokens_committed"] + input_tokens > settings.RESEARCH_WINDOW_INPUT_TOKENS
+                if (window["input_tokens_committed"] + input_tokens > settings.RESEARCH_WINDOW_INPUT_TOKENS
                         or window["model_calls"] >= settings.RESEARCH_WINDOW_MODEL_CALLS):
                     raise ResearchTokenBudgetExceeded("research_cost_window_exceeded")
+                window_remaining = (settings.RESEARCH_WINDOW_COMPLETION_TOKENS
+                                    - window["completion_tokens_committed"] - shared_window_headroom())
+                if tokens > window_remaining:
+                    raise ResearchWindowCompletionExceeded(max(0, window_remaining))
                 request_id = uuid4().hex
                 from .metering import current_meter
                 actor = current_meter()
@@ -1090,7 +1093,7 @@ class SQLiteResearchRepository:
     def list_verifications(self, research_id: str) -> list[VerificationResult]:
         return self._list_entities("verification", research_id)
 
-    def save_report(self, item: ResearchReport) -> ResearchReport:
+    def _require_report_approval(self, item: ResearchReport) -> None:
         job = self.get_job(item.research_id)
         if job.plan_version and self.get_plan(item.research_id, job.plan_version).execution_mode in {"coordinator", "discovery"}:
             from .team_contracts import report_digest
@@ -1105,7 +1108,48 @@ class SQLiteResearchRepository:
                     or not any(a.approved and not a.issues and a.review_id == review.review_id
                                and a.draft_id == review.draft_id and a.report_hash == digest for a in approvals)):
                 raise ResearchConflictError("research_report_requires_bound_review_and_release")
+    def save_report(self, item: ResearchReport) -> ResearchReport:
+        self._require_report_approval(item)
         return self._save_entity("report", item.report_id, item.research_id, item.model_dump_json())
+
+    def publish_completed_report(self, item: ResearchReport) -> bool:
+        """Commit report, terminal job status and publication events together."""
+        rid = item.research_id
+        with self._lock, self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            job = self.get_job(rid)
+            if job.status != ResearchJobStatus.SYNTHESIZING or job.current_stage != "publish_report":
+                return False
+            self._require_report_approval(item)
+            now = _now()
+            completed = job.model_copy(update={"status": ResearchJobStatus.COMPLETED,
+                "current_stage": "completed", "result_status": item.result_status, "updated_at": now})
+            existing = self._connection.execute(
+                "SELECT payload_json FROM research_entities WHERE kind='report' AND entity_id=?",
+                (item.report_id,)).fetchone()
+            if existing is None:
+                self._connection.execute("INSERT INTO research_entities VALUES (?, ?, ?, ?, ?, ?)",
+                    ("report", item.report_id, rid, None, item.model_dump_json(), now.isoformat()))
+            elif ResearchReport.model_validate_json(existing["payload_json"]) != item:
+                raise ResearchConflictError("research_report_publish_conflict")
+            self._connection.execute(
+                "UPDATE research_jobs SET status=?, payload_json=?, updated_at=? WHERE research_id=?",
+                (completed.status.value, completed.model_dump_json(), now.isoformat(), rid))
+            self._connection.executemany(
+                "INSERT INTO research_events(research_id,event_key,event_type,stage,task_id,message,payload_json,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(research_id,event_key) DO NOTHING", [
+                    (rid, f"report:{item.report_id}:ready", ResearchEventType.REPORT_READY.value,
+                     "render_report", None, "Research report ready", json.dumps({"report_id": item.report_id}), now.isoformat()),
+                    (rid, "stage:publish_report:completed", ResearchEventType.STAGE_COMPLETED.value,
+                     "publish_report", None, "Releasing approved report: completed", "{}", now.isoformat()),
+                    (rid, "stage:completed:started", ResearchEventType.STAGE_STARTED.value,
+                     "completed", None, "Research complete", "{}", now.isoformat()),
+                    (rid, "stage:completed:completed", ResearchEventType.STAGE_COMPLETED.value,
+                     "completed", None, "Research complete: completed", "{}", now.isoformat()),
+                    (rid, "job:completed", ResearchEventType.JOB_COMPLETED.value,
+                     "completed", None, "Research complete", json.dumps({"result_status": item.result_status.value}), now.isoformat()),
+                ])
+            return True
 
     def get_report(self, research_id: str) -> ResearchReport:
         items = self._list_entities("report", research_id)

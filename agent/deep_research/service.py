@@ -71,6 +71,7 @@ class ResearchControlPlane:
         id_factory=None,
         event_recorder: ResearchEventRecorder | None = None,
         access_policy: ResearchAccessPolicy | None = None,
+        new_job_protocol: str = "research.discovery.legacy",
     ) -> None:
         if repository is None:
             project_root = Path(__file__).resolve().parents[2]
@@ -84,6 +85,7 @@ class ResearchControlPlane:
         self.id_factory = id_factory or self._new_research_id
         self.events = event_recorder or ResearchEventRecorder(repository)
         self.access_policy = access_policy
+        self.new_job_protocol = new_job_protocol
 
     def authorize_job(self, job: ResearchJob, manifest: SourceManifest | None = None) -> None:
         if self.access_policy is not None:
@@ -114,11 +116,20 @@ class ResearchControlPlane:
 
         if self.access_policy is not None:
             request = self.access_policy.authorize_request(request, user_id, self.source_resolver)
+        if isinstance(self.planner, ModelResearchPlanner):
+            window = self.repository.model_window_usage()
+            remaining = settings.RESEARCH_WINDOW_COMPLETION_TOKENS - window["completion_tokens_committed"]
+            if (remaining < self.planner.PLANNING_COMPLETION_CAP
+                    or window["input_tokens_committed"] >= settings.RESEARCH_WINDOW_INPUT_TOKENS
+                    or window["model_calls"] >= settings.RESEARCH_WINDOW_MODEL_CALLS):
+                raise ResearchControlPlaneError("research_cost_window_exceeded",
+                    "The shared model allowance is too low to create a plan. Try again after the spending window clears.")
         research_id = self.id_factory()
         job = ResearchJob(
             research_id=research_id,
             user_id=user_id,
             request=request,
+            protocol_version=self.new_job_protocol,
         )
         saved = self.repository.create_job(job)
         self.events.job_created(research_id)
@@ -432,7 +443,38 @@ class ResearchControlPlane:
         self.events.job_cancelled(research_id, job.current_stage)
         return cancelled
 
-    def approved_context(self, research_id: str) -> ApprovedResearchContext:
+    def retry_review(self, research_id: str) -> ResearchJob:
+        conflict = ResearchControlPlaneError(
+            "research_review_retry_not_allowed", "No recoverable synthesis or review is available for this job")
+        job = self.get_job(research_id)
+        if (job.status != ResearchJobStatus.FAILED or job.review_recovery_count
+                or job.failure_stage not in {"coordinator_synthesis", "review_report", "repair_report"}
+                or job.error_code not in {"ProxyError", "ConnectionError", "ConnectTimeout", "ReadTimeout",
+                                          "ChunkedEncodingError", "research_cost_window_exceeded"}):
+            raise conflict
+        context = self.approved_context(research_id, allow_failed_review=True)
+        checkpoint = self.repository.get_checkpoint(research_id)
+        if (context.plan.execution_mode != "discovery" or checkpoint.current_stage != job.failure_stage
+                or checkpoint.plan_version != job.plan_version or not checkpoint.entity_ids
+                or job.execution_started_at is None):
+            raise conflict
+        if (datetime.now(timezone.utc) - job.execution_started_at).total_seconds() >= context.plan.budget.max_runtime_seconds:
+            raise ResearchControlPlaneError("research_runtime_budget_exceeded", "The approved research time budget has expired")
+        if job.error_code == "research_cost_window_exceeded":
+            window = self.repository.model_window_usage()
+            if (settings.RESEARCH_WINDOW_COMPLETION_TOKENS - window["completion_tokens_committed"] < 1024
+                    or window["input_tokens_committed"] >= settings.RESEARCH_WINDOW_INPUT_TOKENS
+                    or window["model_calls"] >= settings.RESEARCH_WINDOW_MODEL_CALLS):
+                raise ResearchControlPlaneError("research_cost_window_exceeded",
+                    "The shared model allowance is still too low to resume.")
+        updated = self.repository.transition_job(
+            research_id, expected_statuses=[ResearchJobStatus.FAILED], status=ResearchJobStatus.SYNTHESIZING,
+            current_stage=checkpoint.current_stage, failure_stage=None, error_code=None, review_recovery_count=1)
+        if updated is None:
+            raise conflict
+        return updated
+
+    def approved_context(self, research_id: str, *, allow_failed_review: bool = False) -> ApprovedResearchContext:
         """Load and re-check every real entity required by a future Worker."""
 
         job = self.get_job(research_id)
@@ -474,7 +516,8 @@ class ResearchControlPlane:
             ResearchJobStatus.READY,
             ResearchJobStatus.RESEARCHING,
             ResearchJobStatus.SYNTHESIZING,
-        }:
+        } and not (allow_failed_review and job.status == ResearchJobStatus.FAILED
+                   and job.failure_stage in {"coordinator_synthesis", "review_report", "repair_report"}):
             raise ResearchControlPlaneError(
                 "research_execution_not_allowed",
                 f"Job is '{job.status.value}' and has not been approved for execution",
