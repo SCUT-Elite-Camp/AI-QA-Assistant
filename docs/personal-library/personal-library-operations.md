@@ -121,6 +121,34 @@ place and retry status synchronization. Do not repair active/desired pointers
 by timestamp alone: `versionNumber` and the desired-version compare-and-switch
 are the ordering contract.
 
+## User-visible ingestion status
+
+`My Library` reports the phase of the latest uploaded Version instead of only a
+status word, so an uploader can tell "still running", "searchable", and "failed
+and why" without reading logs.
+
+- Phases are `UPLOADED`, `PARSING`, `CHUNKING`, `EMBEDDING`, `INDEXING`, then
+  `READY`; `REINDEXING` restarts a rebuild. `FAILED` is terminal until a retry.
+  The progress bar is phase-based (5/25/45/70/92/100), not byte- or chunk-based,
+  and the interface never presents it as exact remaining work.
+- Completion counts come from the attachment service
+  (`GET /v1/attachments/{id}` returns `evidence_count`, `section_count`) and are
+  persisted on `document_versions.evidence_count` / `section_count` when Web
+  synchronizes a status. `evidence_count` equals the number of indexed chunks;
+  `section_count` is the number of document sections.
+- `searchable` is returned by `GET /api/library/files` and
+  `GET /api/library/files/{document_id}/status` only when the Version is `READY`
+  and is the document's active Version. A Version processing in the background
+  therefore shows as in progress while the previous Version stays searchable.
+- Failed Versions show the attachment service `error_code` mapped through the
+  Web client's attachment error messages; raw internal messages are never
+  rendered. A `status_error` indicator means the status endpoint is temporarily
+  unreachable and the page keeps retrying.
+- Upload limits shown in the interface are the runtime limits: 50 MB per
+  document, 20 MB per image, 200 PDF pages. Accepted extensions mirror
+  `pipeline/files/validation.py`; the browser rejects other formats before an
+  upload starts.
+
 ## Observability and privacy
 
 Monitor cleanup counts, oldest pending age, attempts and successes together

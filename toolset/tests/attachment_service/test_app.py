@@ -93,6 +93,29 @@ def test_upload_reuses_parse_for_an_independent_personal_library_version(service
     assert module.STORE.get_attachment("ver_notes")["status"] == "ready"
 
 
+def test_metadata_exposes_ingestion_counts_for_library_visibility(service, monkeypatch):
+    module, client = service
+    indexed = []
+
+    class VectorIndex:
+        def delete_document_chunks(self, ref):
+            pass
+
+    monkeypatch.setattr(module, "VECTOR_STORE", VectorIndex())
+    monkeypatch.setattr("pipeline.ingestion.uploads.index_document_vectors", lambda doc, store: indexed.append(doc))
+    headers = {
+        **_headers("notes.txt"), "X-Scope": "library",
+        "X-Knowledge-Base-ID": "kb_counts", "X-Document-ID": "doc_counts",
+        "X-Version-ID": "ver_counts", "X-Source-Scope": "personal",
+    }
+    response = client.post("/v1/attachments/ver_counts", headers=headers, content=b"Immediate context and future library evidence.")
+    assert response.status_code == 201
+    assert _wait_status(client, "ver_counts", {"ready"})["status"] == "ready"
+    payload = client.get("/v1/attachments/ver_counts", headers={"Authorization": "Bearer test-internal-secret"}).json()
+    assert payload["evidence_count"] == len(indexed[0].chunks) >= 1
+    assert payload["section_count"] >= 1
+
+
 def test_partial_personal_library_identity_is_rejected_before_upload(service):
     _, client = service
     response = client.post("/v1/attachments/att_partial", headers={**_headers(), "X-Library-Version-ID": "ver_orphan"}, content=b"context")

@@ -10,6 +10,12 @@ import { logger } from './logger'
 
 export type LibraryStatus = 'UPLOADED' | 'PARSING' | 'CHUNKING' | 'EMBEDDING' | 'INDEXING' | 'READY' | 'FAILED' | 'REINDEXING'
 
+/** Ingestion counts feed the "what finished" summary; missing values read as 0. */
+function ingestionCount(value: unknown): number {
+  const parsed = Number(value)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
 export function mapLibraryStatus(remote: string): LibraryStatus {
   if (remote === 'ready' || remote === 'needs_review') return 'READY'
   if (remote === 'failed' || remote === 'quarantined') return 'FAILED'
@@ -89,12 +95,16 @@ export async function syncLibraryVersion(
 ) {
   const remote = await attachmentServiceJson<any>(`/v1/attachments/${version.storageRef}`)
   const status = mapLibraryStatus(String(remote.status || ''))
+  const evidenceCount = ingestionCount(remote.evidence_count)
+  const sectionCount = ingestionCount(remote.section_count)
   const now = new Date()
   const db = useDrizzle()
   await db.update(tables.documentVersions).set({
     status,
     errorCode: String(remote.error_code || ''),
     errorMessage: String(remote.error_code || ''),
+    evidenceCount,
+    sectionCount,
     updatedAt: now,
     indexedAt: status === 'READY' ? now : version.indexedAt
   }).where(eq(tables.documentVersions.id, version.id))
@@ -110,7 +120,16 @@ export async function syncLibraryVersion(
       await activateDesiredVersion(document, { ...version, status, indexedAt: now, updatedAt: now })
     }
   }
-  return { ...version, status, errorCode: String(remote.error_code || ''), updatedAt: now, remote }
+  return {
+    ...version,
+    status,
+    errorCode: String(remote.error_code || ''),
+    evidenceCount,
+    sectionCount,
+    updatedAt: now,
+    indexedAt: status === 'READY' ? now : version.indexedAt,
+    remote,
+  }
 }
 
 export async function syncPendingLibraryVersions() {
