@@ -326,6 +326,7 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
             @change="upload"
           >
           <UButton
+            class="shrink-0 whitespace-nowrap"
             icon="i-lucide-upload"
             :loading="uploading"
             @click="chooseNewFile"
