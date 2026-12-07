@@ -150,6 +150,12 @@ class CamelotTableBackend:
                     confidence=confidence,
                 )
                 if artifact is not None:
+                    # The stream flavor splits on whitespace, so a whole page of
+                    # ordinary text lines becomes a confident one-column "table"
+                    # and the page text never reaches the reader. A grid needs at
+                    # least two columns to be a table.
+                    if flavor == "stream" and artifact.column_count < 2:
+                        continue
                     artifact.elapsed_ms = (time.perf_counter() - started) * 1000
                     artifacts.append(artifact)
         return _deduplicate_exact_tables(artifacts)
