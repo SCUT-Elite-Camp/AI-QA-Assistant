@@ -40,6 +40,12 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
 
+      # `agent/pytest.ini` keeps its basetemp in pytest-work/tmp to stay off the
+      # Windows system temp dir, and pytest creates that directory without its
+      # parents. A fresh checkout has no pytest-work/ at all, so create it.
+      - name: Create pytest work directory
+        run: New-Item -ItemType Directory -Force pytest-work | Out-Null
+
       - name: Run Agent suite
         working-directory: agent
         run: python -m pytest
