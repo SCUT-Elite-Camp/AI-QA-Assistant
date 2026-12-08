@@ -87,13 +87,14 @@ class BM25Index:
         self._bm25 = BM25Okapi(self._tokenized_corpus)
         print(f"BM25 index built with {len(corpus_texts)} chunks")
 
-    def search(
+    def _search_scored(
         self,
         query: str,
-        top_k: int = 5,
+        top_k: int,
         filters: dict | None = None,
+        *,
+        only_matched: bool = False,
     ) -> list[dict]:
-        """Return the highest-scoring chunks for an English query."""
         if self._bm25 is None:
             raise RuntimeError(
                 "BM25 index is unavailable; build or load it before searching"
@@ -106,11 +107,22 @@ class BM25Index:
 
         normalized_filters = normalize_filters(filters)
         self._require_filter_metadata(normalized_filters)
-        indexed_scores = [
-            (index, score)
-            for index, score in enumerate(scores)
-            if matches_normalized_filters(self._chunk_meta[index], normalized_filters)
-        ]
+        query_terms = set(tokens)
+        raw_doc_freqs = getattr(self._bm25, "doc_freqs", None)
+        doc_freqs = raw_doc_freqs if isinstance(raw_doc_freqs, list) and len(raw_doc_freqs) == len(scores) else None
+        indexed_scores = []
+        for index, score in enumerate(scores):
+            if not matches_normalized_filters(self._chunk_meta[index], normalized_filters):
+                continue
+            if only_matched:
+                if doc_freqs is not None:
+                    if not any(term in doc_freqs[index] for term in query_terms):
+                        continue
+                elif index >= len(self._tokenized_corpus) or not any(
+                    term in self._tokenized_corpus[index] for term in query_terms
+                ):
+                    continue
+            indexed_scores.append((index, score))
         indexed_scores.sort(key=lambda x: x[1], reverse=True)
         top_indices = [idx for idx, _score in indexed_scores[:top_k]]
 
@@ -120,6 +132,24 @@ class BM25Index:
             meta["score"] = float(scores[idx])
             results.append(meta)
         return results
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        filters: dict | None = None,
+    ) -> list[dict]:
+        """Return the highest-scoring chunks for an English query."""
+        return self._search_scored(query, top_k=top_k, filters=filters, only_matched=False)
+
+    def search_matched(
+        self,
+        query: str,
+        top_k: int = 5,
+        filters: dict | None = None,
+    ) -> list[dict]:
+        """Return only chunks matching at least one analyzed query token."""
+        return self._search_scored(query, top_k=top_k, filters=filters, only_matched=True)
 
     def _require_filter_metadata(self, filters: dict) -> None:
         metadata_keys = set(filters).intersection({"space", "doc_type"})

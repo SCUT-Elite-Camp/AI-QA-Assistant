@@ -260,6 +260,7 @@ describe('chat persistence and memory compaction', () => {
     await executeChatTurn(false, write)
     expect(mocks.appendMessage).not.toHaveBeenCalled()
   })
+
   it.each([true, false])('persists after normal response closure only (writableEnded=%s)', async (writableEnded) => {
     let responseClose!: () => void
     const requestOn = vi.fn()
@@ -360,6 +361,37 @@ describe('chat persistence and memory compaction', () => {
     expect(write).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }))
     expect(mocks.compactAfterSuccessfulAssistantPersistence).not.toHaveBeenCalled()
     expect(mocks.appendMessage).not.toHaveBeenCalled()
+  })
+
+  it('localizes no_relevant_context in Chinese when the query is Chinese without persistence', async () => {
+    mocks.readValidatedBody.mockResolvedValueOnce({
+      messages: [{ id: 'message-zh', parts: [{ text: '第一季度现金流是多少？', type: 'text' }], role: 'user' }]
+    })
+    mocks.agentFetch.mockImplementationOnce(async () => createSseStreamResponse([
+      {
+        event: 'done',
+        data: {
+          status: 'no_relevant_context',
+          evidence_provenance: { schema_version: 'evidence.provenance.v1', complete: true, dependencies: [] }
+        }
+      }
+    ]))
+
+    const write = vi.fn()
+    await executeChatTurn(false, write)
+
+    expect(mocks.assertSourceDependencies).toHaveBeenCalled()
+    expect(write).toHaveBeenCalledWith({
+      type: 'text-delta',
+      id: 'no-context:message-1:assistant',
+      delta: expect.stringContaining('没有足够证据')
+    })
+    expect(write).toHaveBeenCalledWith({
+      type: 'data-answer-status',
+      data: { status: 'no_relevant_context', persisted: false }
+    })
+    expect(mocks.appendMessage).not.toHaveBeenCalled()
+    expect(mocks.compactAfterSuccessfulAssistantPersistence).not.toHaveBeenCalled()
   })
 
   it('handles agent errors gracefully without throwing', async () => {

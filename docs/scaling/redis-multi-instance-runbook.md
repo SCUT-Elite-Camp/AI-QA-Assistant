@@ -107,11 +107,12 @@ Research 导入保留已存状态；切换前需核实非终态任务的批准�
 
 | 路由 | 共享模式行为 |
 | --- | --- |
-| `POST /api/chats/:id` 或 `/api/chats/:id/runs` | CSRF + 当前 editor；202 `{run_id,events_url,actor_scope}`，`Idempotency-Key` 默认 user message ID；同 key 不同内容 409 |
+| `POST /api/chats/:id` 或 `/api/chats/:id/runs` | CSRF + 当前 editor；202 `{run_id,events_url,actor_scope,response_language}`，`Idempotency-Key` 默认 user message ID；同 key 不同内容 409 |
+| `GET /api/chats/:id/runs/active` | 当前 viewer 且运行归属当前调用者；返回运行 ID 和由原始请求推导的 `response_language`（`zh` 或 `en`），用于刷新后恢复时的临时提示 |
 | `GET /api/chats/:id/runs/active` | 当前会话恢复活动任务，不重新提交问题 |
 | `GET /api/chat-runs/:run_id` | 授权后状态和游标快照；也支持 Research run ID |
 | `GET /api/chat-runs/:run_id/events` | SSE，`Last-Event-ID` 或 `after`；业务序号与 Redis Stream ID 分离 |
-| `GET /api/chat-runs/:run_id/result` | 重新检查当前所有权与答案来源，只返回已持久化最终结果 |
+| `GET /api/chat-runs/:run_id/result` | 重新检查当前所有权与已持久化答案的来源；证据不足时返回 `{status:"no_relevant_context",message:null}` |
 | `POST /api/chat-runs/:run_id/cancel` | 显式 CSRF 取消；关闭标签页仅停止订阅 |
 | `POST /api/chats/temp-ask` | 选中文本隔离问答同样返回 202，重试保留同一任务/会话 |
 | `GET /api/research/jobs/:research_id/events/stream` | Research 安全进度；原 JSON `/events?after_event_id=N` 和 `/progress` 保持兼容 |

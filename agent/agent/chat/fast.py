@@ -21,7 +21,61 @@ from agent.service.permission_service import PermissionResolutionError
 from agent.streaming.live import CURRENT_STREAM_SINK, emit_model_event
 from agent.tools.executor import ToolExecutor
 from data_persistence.static_resources import resource
+from agent.prompt.language import localized_text, response_language_directive, system_language_instruction
 from agent.prompt.templates import FAST_SYSTEM_ROLE,FAST_REFERENCE_RULES,FAST_GENERAL_RULES,DIRECT_ANSWER_INSTRUCTION
+
+_FAST_MESSAGES: dict[str, tuple[str, str]] = {
+    "conflicting_query_constraints": (
+        "查询计划与当前请求不一致。",
+        "The query plan conflicts with the current request.",
+    ),
+    "source_tool_failed": (
+        "所需的数据源工具执行失败，请稍后重试。",
+        "A required source tool failed.",
+    ),
+    "missing_evidence": (
+        "未从所需数据源检索到可用证据：{sources}",
+        "No usable evidence from required sources: {sources}",
+    ),
+    "image_unsupported": (
+        "当前配置的 Fast 模型不支持图像输入。",
+        "The configured Fast model does not support image inputs.",
+    ),
+    "selected_file_budget": (
+        "所选文件证据超出上下文长度预算。",
+        "Selected file evidence exceeds the context budget.",
+    ),
+    "image_provenance_budget": (
+        "原始图像溯源信息超出上下文长度预算。",
+        "Original image provenance exceeds the context budget.",
+    ),
+    "required_source_budget": (
+        "所需数据源证据超出上下文长度预算。",
+        "Required source evidence exceeds the context budget.",
+    ),
+    "llm_error": (
+        "模型服务请求失败，请稍后重试。",
+        "The Fast model request failed.",
+    ),
+    "claim_binding_failed": (
+        "生成的回答未通过证据声明绑定校验。",
+        "The answer did not pass claim binding validation.",
+    ),
+    "model_abstained": (
+        "当前可用片段不足以支持回答该问题。",
+        "The available excerpts do not support an answer.",
+    ),
+    "invalid_citations": (
+        "生成的回答未通过引用校验。",
+        "The answer did not pass citation validation.",
+    ),
+}
+
+
+def _fast_msg(query: str, key: str, **fmt: str) -> str:
+    zh_tpl, en_tpl = _FAST_MESSAGES[key]
+    text = localized_text(query, zh=zh_tpl, en=en_tpl)
+    return text.format(**fmt) if fmt else text
 
 
 @dataclass
@@ -77,7 +131,11 @@ class FastPipeline:
                 key in query_plan.filters and query_plan.filters[key] != value
                 for key, value in (request.filters or {}).items()
             ):
-                return finish(StatusCode.INVALID_QUERY, message="查询计划与当前请求不一致。", code="conflicting_query_constraints")
+                return finish(
+                    StatusCode.INVALID_QUERY,
+                    message=_fast_msg(request.query, "conflicting_query_constraints"),
+                    code="conflicting_query_constraints",
+                )
             plan.filters = {**query_plan.filters, **plan.filters}
 
         evidence, images = [], []
@@ -108,21 +166,25 @@ class FastPipeline:
             result.retrieval_attempts = 1
             if not tool_result.success:
                 status = StatusCode.RETRIEVAL_ERROR if source == SourceKind.ENTERPRISE_KB and tool_result.error_code == "retrieval_error" else StatusCode.TOOL_ERROR
-                return finish(status, message="A required source tool failed.",
-                              code=tool_result.error_code)
+                return finish(status, message=_fast_msg(request.query, "source_tool_failed"), code=tool_result.error_code)
             eligible = [item for item in tool_result.evidence if item.score >= settings.MIN_RETRIEVAL_SCORE]
             if not eligible and source in required:
                 missing.append(source.value)
             evidence.extend(eligible)
             images.extend((tool_result.data or {}).get("images", []))
         if missing or (sources and not evidence):
-            return finish(StatusCode.NO_RELEVANT_CONTEXT,
-                message="No usable evidence from required sources: " + ", ".join(missing or [source.value for source in sources]),
-                code="requested_source_evidence_missing")
+            sources_text = ", ".join(missing or [source.value for source in sources])
+            return finish(
+                StatusCode.NO_RELEVANT_CONTEXT,
+                message=_fast_msg(request.query, "missing_evidence", sources=sources_text),
+                code="requested_source_evidence_missing",
+            )
         if images and not settings.FAST_MODEL_SUPPORTS_IMAGES:
-            return finish(StatusCode.UNSUPPORTED,
-                message="The configured Fast model does not support image inputs.",
-                code="fast_image_model_unsupported")
+            return finish(
+                StatusCode.UNSUPPORTED,
+                message=_fast_msg(request.query, "image_unsupported"),
+                code="fast_image_model_unsupported",
+            )
 
         if mixed_search and rerank_enabled():
             from retrieval.evidence_ranking import rank_evidence
@@ -134,18 +196,28 @@ class FastPipeline:
         selected_files = set(attachment_context.selected_attachment_ids) if attachment_context else set()
         retained_files = {item.attachment_id or item.doc_id for item in evidence if item.source_type == "attachment"}
         if selected_files - retained_files:
-            return finish(StatusCode.NO_RELEVANT_CONTEXT, message="Selected file evidence exceeds the context budget.",
-                          code="fast_context_budget_exceeded")
+            return finish(
+                StatusCode.NO_RELEVANT_CONTEXT,
+                message=_fast_msg(request.query, "selected_file_budget"),
+                code="fast_context_budget_exceeded",
+            )
         image_refs = {item.doc_id for item in evidence if item.content_kind == "file"}
         if any(image.get("attachment_id") not in image_refs for image in images):
-            return finish(StatusCode.NO_RELEVANT_CONTEXT, message="Original image provenance exceeds the context budget.", code="fast_context_budget_exceeded")
+            return finish(
+                StatusCode.NO_RELEVANT_CONTEXT,
+                message=_fast_msg(request.query, "image_provenance_budget"),
+                code="fast_context_budget_exceeded",
+            )
         result.evidence = [item.model_dump() for item in evidence]
         present = {item.source_type for item in evidence}
         expected = {SourceKind.ENTERPRISE_KB: "knowledge", SourceKind.PERSONAL_LIBRARY: "personal",
                     SourceKind.CONVERSATION_ATTACHMENT: "attachment"}
         if any(expected[source] not in present for source in required) or (sources and not evidence):
-            return finish(StatusCode.NO_RELEVANT_CONTEXT, message="Required source evidence exceeds the context budget.",
-                          code="fast_context_budget_exceeded")
+            return finish(
+                StatusCode.NO_RELEVANT_CONTEXT,
+                message=_fast_msg(request.query, "required_source_budget"),
+                code="fast_context_budget_exceeded",
+            )
         citations = self._citations(evidence)
         audit_context(evidence)
         messages = self._messages(request, memory, evidence, images)
@@ -183,23 +255,32 @@ class FastPipeline:
         except PermissionResolutionError:
             raise
         except Exception as exc:
-            return finish(StatusCode.LLM_ERROR, message="The Fast model request failed.", code=type(exc).__name__)
+            return finish(StatusCode.LLM_ERROR, message=_fast_msg(request.query, "llm_error"), code=type(exc).__name__)
 
         if evidence and claim_protocol:
             try:
                 draft = parse_grounded_answer(answer)
             except ValueError:
                 result.answer_grounding = {"valid": False, "errors": ["invalid_grounding_format"]}
-                return finish(StatusCode.QUALITY_VALIDATION_FAILED,
-                              message="The answer did not pass claim binding validation.", code="invalid_grounding_format")
+                return finish(
+                    StatusCode.QUALITY_VALIDATION_FAILED,
+                    message=_fast_msg(request.query, "claim_binding_failed"),
+                    code="invalid_grounding_format",
+                )
             if not draft.claims:
-                return finish(StatusCode.NO_RELEVANT_CONTEXT,
-                              message="The available excerpts do not support an answer.", code="model_abstained")
+                return finish(
+                    StatusCode.NO_RELEVANT_CONTEXT,
+                    message=_fast_msg(request.query, "model_abstained"),
+                    code="model_abstained",
+                )
             result.answer_grounding = validate_grounded_answer(draft, evidence)
             audit_binding(result.answer_grounding)
             if not result.answer_grounding["valid"]:
-                return finish(StatusCode.QUALITY_VALIDATION_FAILED,
-                              message="The answer did not pass claim binding validation.", code="claim_binding_validation_failed")
+                return finish(
+                    StatusCode.QUALITY_VALIDATION_FAILED,
+                    message=_fast_msg(request.query, "claim_binding_failed"),
+                    code="claim_binding_validation_failed",
+                )
             answer = normalize_citation_markers(result.answer_grounding["answer"].strip())
         elif evidence:
             result.answer_grounding = {"valid": None, "validation_kind": "disabled",
@@ -210,8 +291,11 @@ class FastPipeline:
         answer, citations, valid = self._check_citations(answer, citations, evidence)
         check_model_access()
         if not valid:
-            return finish(StatusCode.QUALITY_VALIDATION_FAILED,
-                          message="The answer did not pass citation validation.", code="invalid_citations")
+            return finish(
+                StatusCode.QUALITY_VALIDATION_FAILED,
+                message=_fast_msg(request.query, "invalid_citations"),
+                code="invalid_citations",
+            )
         if evidence and CURRENT_STREAM_SINK.get() is not None:
             emit_model_event("citations", [item.model_dump() for item in citations])
             emit_model_event("token", {"content": answer})
@@ -256,7 +340,7 @@ class FastPipeline:
         else:
             system += FAST_GENERAL_RULES
         prompt_key = ('prompt.fast.grounded' if settings.ANSWER_CLAIM_PROTOCOL_ENABLED else 'prompt.fast.direct') if evidence else 'prompt.fast.general'
-        system = resource(prompt_key,system)
+        system = resource(prompt_key,system) + "\n\n" + system_language_instruction(request.query)
         references = [{"citation_id": i, "title": item.title, "content": item.content}
                       for i, item in enumerate(evidence, 1)]
         text = ("Authorized reference context (each content belongs only to its citation_id):\n"
@@ -264,6 +348,7 @@ class FastPipeline:
                 + "\n\nOriginal question:\n" + request.query)
         if request.soul_content:
             text += "\nVerified Topic context:\n" + request.soul_content[:1200]
+        text += "\n\n" + response_language_directive(request.query)
         content: Any = text
         if images:
             content = [{"type": "text", "text": text}]

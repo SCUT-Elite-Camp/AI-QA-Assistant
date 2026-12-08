@@ -81,4 +81,21 @@ describe('selection conversation', () => {
     await wrapper.setProps({ open: false })
     expect(mocks.stop).toHaveBeenCalled()
   })
+
+  it('[Language/Unicode capability regression test — Issue #73] displays localized JSON errors and localizes raw failure codes for Chinese queries', async () => {
+    const wrapper = render()
+    const input = wrapper.get('textarea')
+    await input.setValue('这个参数是什么意思？')
+    await input.trigger('keydown', { key: 'Enter' })
+
+    mocks.options.onError(new Error(JSON.stringify({ statusMessage: 'unverified_answer', message: '生成的回答无法通过核验。' })))
+    expect(mocks.toast).toHaveBeenLastCalledWith(expect.objectContaining({
+      description: '生成的回答无法通过核验。',
+    }))
+
+    mocks.options.onError(new Error('agent_unavailable'))
+    expect(mocks.toast).toHaveBeenLastCalledWith(expect.objectContaining({
+      description: '划词问答未能完成，请稍后重试。',
+    }))
+  })
 })

@@ -34,10 +34,13 @@ vector/BM25 branch events for work that did not execute. Injected/custom backend
 also need not expose branch internals. These are not zero-recall events.
 
 Rows contain rank, document/chunk/version IDs and available ranking scores.
+For built-in hybrid search, `fused_candidates` also logs numeric fusion metadata
+(`rrf_k`, `lexical_weight`, and on uncached runs `bm25_matched_count`, the number of lexically matched BM25 candidates entering fusion)
+with no query or source text added.
 Question and search-query hashes distinguish original and rewritten queries.
 No raw question, excerpt, answer draft, prompt, credential or actor ID is added.
 Existing legacy request logging is unchanged and may still contain question text.
-Access guards, source/version/hash validation, ranking and result contracts are unchanged.
+Access guards, source/version/hash validation and result contracts are unchanged; observability itself does not alter ranking (hybrid fusion ranking behavior is documented in `agent/docs/direct-answer-mode.md`).
 Logging/annotation failures are best effort and cannot change retrieval results.
 
 `answer_binding.errors` and `qa_end.binding_errors` contain deterministic validator

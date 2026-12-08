@@ -18,6 +18,7 @@ from agent.llm.observability import (
     snapshot_llm_metrics,
     start_llm_metrics,
 )
+from agent.prompt.language import localized_text, resolve_response_language
 from agent.memory.coordinator import MemoryCoordinator
 from agent.memory.memory_observability import MemoryObservability
 from agent.chat.result import OrchestrationResult
@@ -36,6 +37,51 @@ from toolset.tool_layer.registry import ToolRegistry as ToolsetRegistry
 
 
 logger = logging.getLogger("agent-layer")
+
+_AGENT_ERROR_TABLE: dict[str, tuple[StatusCode, str, str, str]] = {
+    "quality_validation_failed": (
+        StatusCode.QUALITY_VALIDATION_FAILED,
+        "answer_grounding",
+        "生成的回答在执行预算内未通过证据绑定或语义核验。",
+        "The answer did not pass source binding or MiniCheck verification within the execution budget.",
+    ),
+    "no_relevant_context": (
+        StatusCode.NO_RELEVANT_CONTEXT,
+        "quality_gate",
+        "当前知识库没有足够信息回答该问题。",
+        "I cannot confirm this from the authorized documents. Please provide the missing evidence or clarify the source scope.",
+    ),
+    "llm_error": (
+        StatusCode.LLM_ERROR,
+        "llm",
+        "服务异常，请稍后重试。",
+        "The model service is temporarily unavailable. Please try again.",
+    ),
+    "retrieval_error": (
+        StatusCode.RETRIEVAL_ERROR,
+        "retrieval",
+        "检索服务暂时不可用，请稍后重试。",
+        "The retrieval service is temporarily unavailable. Please try again.",
+    ),
+    "tool_error": (
+        StatusCode.TOOL_ERROR,
+        "tool",
+        "工具执行失败，请稍后重试。",
+        "A required tool is temporarily unavailable. Please try again.",
+    ),
+    "policy_limit": (
+        StatusCode.AGENT_LIMIT_REACHED,
+        "policy",
+        "请求已达到执行预算上限，请缩小问题范围后重试。",
+        "The request reached its execution limit. Please narrow the question and try again.",
+    ),
+    "agent_limit": (
+        StatusCode.AGENT_LIMIT_REACHED,
+        "agent_limit",
+        "Agent 已安全停止。",
+        "The request reached its execution limit. Please narrow the question and try again.",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -382,7 +428,11 @@ class Agent:
                 trace_id=trace_id,
                 query=query,
                 status=StatusCode.UNSUPPORTED,
-                message=run_result.message or "当前请求超出 Agent 的能力范围。",
+                message=run_result.message or localized_text(
+                    query,
+                    zh="当前请求超出 Agent 的能力范围。",
+                    en="The request is outside the supported capabilities.",
+                ),
                 stage="policy",
                 retrieval_mode=retrieval_mode,
                 top_k=top_k,
@@ -406,15 +456,7 @@ class Agent:
             )
             return response
 
-        status, message, stage = self._error_mapping(run_result)
-        if not re.search(r"[\u4e00-\u9fff]", query):
-            message = {
-                StatusCode.NO_RELEVANT_CONTEXT: "I cannot confirm this from the authorized documents. Please provide the missing evidence or clarify the source scope.",
-                StatusCode.LLM_ERROR: "The model service is temporarily unavailable. Please try again.",
-                StatusCode.TOOL_ERROR: "A required tool is temporarily unavailable. Please try again.",
-                StatusCode.RETRIEVAL_ERROR: "The retrieval service is temporarily unavailable. Please try again.",
-                StatusCode.AGENT_LIMIT_REACHED: "The request reached its execution limit. Please narrow the question and try again.",
-            }.get(status, message)
+        status, message, stage = self._error_mapping(run_result, query=query)
         return self._error_response(
             trace_id=trace_id,
             query=query,
@@ -430,40 +472,27 @@ class Agent:
     @staticmethod
     def _error_mapping(
         run_result: AgentRunResult,
+        query: str = "",
     ) -> tuple[StatusCode, str, str]:
         if run_result.stop_reason == StopReason.QUALITY_VALIDATION_FAILED:
-            return StatusCode.QUALITY_VALIDATION_FAILED, "The answer did not pass source binding or MiniCheck verification within the execution budget.", "answer_grounding"
-        if run_result.stop_reason == StopReason.NO_RELEVANT_CONTEXT:
-            return (
-                StatusCode.NO_RELEVANT_CONTEXT,
-                run_result.message or "当前知识库没有足够信息回答该问题。",
-                "quality_gate",
-            )
-        if run_result.stop_reason == StopReason.LLM_ERROR:
-            return StatusCode.LLM_ERROR, "服务异常，请稍后重试。", "llm"
-        if run_result.stop_reason == StopReason.TOOL_ERROR:
-            if run_result.error_code == "retrieval_error":
-                return (
-                    StatusCode.RETRIEVAL_ERROR,
-                    run_result.message or "检索服务暂时不可用，请稍后重试。",
-                    "retrieval",
-                )
-            return (
-                StatusCode.TOOL_ERROR,
-                run_result.message or "工具执行失败，请稍后重试。",
-                "tool",
-            )
-        if run_result.stop_reason == StopReason.POLICY_LIMIT:
-            return (
-                StatusCode.AGENT_LIMIT_REACHED,
-                run_result.message or "The request reached its execution budget.",
-                "policy",
-            )
-        return (
-            StatusCode.AGENT_LIMIT_REACHED,
-            run_result.message or "Agent 已安全停止。",
-            "agent_limit",
-        )
+            key = "quality_validation_failed"
+        elif run_result.stop_reason == StopReason.NO_RELEVANT_CONTEXT:
+            key = "no_relevant_context"
+        elif run_result.stop_reason == StopReason.LLM_ERROR:
+            key = "llm_error"
+        elif run_result.stop_reason == StopReason.TOOL_ERROR:
+            key = "retrieval_error" if run_result.error_code == "retrieval_error" else "tool_error"
+        elif run_result.stop_reason == StopReason.POLICY_LIMIT:
+            key = "policy_limit"
+        else:
+            key = "agent_limit"
+
+        status, stage, zh_default, en_default = _AGENT_ERROR_TABLE[key]
+        zh = resolve_response_language(query) == "zh" if query else False
+        raw_msg = (run_result.message or "").strip()
+        if key != "llm_error" and zh and raw_msg and re.search(r"[\u3400-\u9fff]", raw_msg):
+            return status, raw_msg, stage
+        return status, (zh_default if zh else en_default), stage
 
     @staticmethod
     def _to_retrieval_results(

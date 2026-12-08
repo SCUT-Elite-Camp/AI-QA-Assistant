@@ -34,7 +34,9 @@ control answer order. Preserve the complete answer in the answer field.
 Each claim should express an independently checkable assertion. Preserve the
 answer's natural wording rather than rewriting it as an artificial claim list.
 Each support must reference the numbered evidence for that claim and provide a
-short verbatim quote. Do not output confidence, scores or verification verdicts.
+short verbatim quote. Write answer and claims[].text in the target response
+language, but NEVER translate supports[].quote: every quote must be copied
+character-for-character from the source Content. Do not output confidence, scores or verification verdicts.
 Reference numbers identify individual excerpts, NOT documents or titles. Copy
 the citation_id of the exact excerpt containing your quote. A title-only or
 introductory excerpt cannot support text found in a different excerpt of the

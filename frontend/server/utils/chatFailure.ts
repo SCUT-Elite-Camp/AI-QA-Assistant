@@ -1,3 +1,7 @@
+import { prefersChineseFailureMessage, publicNoRelevantContextMessage } from '../../shared/utils/queryLanguage'
+
+export { prefersChineseFailureMessage, publicNoRelevantContextMessage }
+
 /** Public failures are selected from a fixed vocabulary; provider bodies stay server-side. */
 export class ChatModelFailure extends Error {
   constructor(readonly code: 'model_daily_quota' | 'model_rate_limit' | 'model_unavailable') {
@@ -27,28 +31,68 @@ export function classifyAgentFailure(status: unknown): ChatAnswerFailure | ChatM
     || status === 'agent_limit_reached' || status === 'unsupported') return new ChatAnswerFailure(status)
 }
 
-export function publicChatFailure(error: unknown) {
+const ANSWER_FAILURE_MESSAGES: Record<ChatAnswerFailure['code'], { en: string; zh: string }> = {
+  quality_validation_failed: {
+    en: 'The generated answer could not be verified against the cited source excerpts. No answer was saved. Please refine the question or try again.',
+    zh: '生成的回答无法通过所引用原文片段的核验，本次未保存回答。请细化问题或稍后重试。',
+  },
+  retrieval_error: {
+    en: 'The document search service is unavailable. Please try again shortly.',
+    zh: '文档检索服务当前不可用，请稍后重试。',
+  },
+  tool_error: {
+    en: 'A required document tool failed. Please try again shortly.',
+    zh: '所需的文档工具执行失败，请稍后重试。',
+  },
+  agent_limit_reached: {
+    en: 'The request reached its execution limit. Please narrow the question and try again.',
+    zh: '请求已达到执行上限，请缩小问题范围后重试。',
+  },
+  unsupported: {
+    en: 'The configured model cannot process this input. Please choose a supported input or model.',
+    zh: '当前配置的模型不支持处理该输入，请更换支持的输入或模型。',
+  },
+  answer_timeout: {
+    en: 'The answer took too long to complete. No answer was saved. Please narrow the question or try again.',
+    zh: '生成回答超时，本次未保存回答。请缩小问题范围或稍后重试。',
+  },
+}
+
+const MODEL_FAILURE_MESSAGES: Record<ChatModelFailure['code'], { en: string; zh: string }> = {
+  model_daily_quota: {
+    en: 'The model’s daily free quota has been reached. Try again after it resets or use another configured model.',
+    zh: '当前模型今日免费额度已用尽，请待额度重置后重试或切换其他模型。',
+  },
+  model_rate_limit: {
+    en: 'The model is receiving too many requests. Please wait a moment and try again.',
+    zh: '当前模型请求过于频繁，请稍候再试。',
+  },
+  model_unavailable: {
+    en: 'The model service is unavailable. Please try again shortly.',
+    zh: '模型服务当前不可用，请稍后重试。',
+  },
+}
+
+export function publicChatFailure(error: unknown, query?: string) {
+  const lang = prefersChineseFailureMessage(query) ? 'zh' : 'en'
   if (error instanceof ChatAnswerFailure) {
-    const messages = {
-      quality_validation_failed: 'The generated answer could not be verified against the cited source excerpts. No answer was saved. Please refine the question or try again.',
-      retrieval_error: 'The document search service is unavailable. Please try again shortly.',
-      tool_error: 'A required document tool failed. Please try again shortly.',
-      agent_limit_reached: 'The request reached its execution limit. Please narrow the question and try again.',
-      unsupported: 'The configured model cannot process this input. Please choose a supported input or model.',
-      answer_timeout: 'The answer took too long to complete. No answer was saved. Please narrow the question or try again.',
-    }
-    return { status: error.code, message: messages[error.code] }
+    return { status: error.code, message: ANSWER_FAILURE_MESSAGES[error.code][lang] }
   }
   if (error instanceof ChatModelFailure) {
-    const messages = {
-      model_daily_quota: 'The model’s daily free quota has been reached. Try again after it resets or use another configured model.',
-      model_rate_limit: 'The model is receiving too many requests. Please wait a moment and try again.',
-      model_unavailable: 'The model service is unavailable. Please try again shortly.',
-    }
-    return { status: error.code, message: messages[error.code] }
+    return { status: error.code, message: MODEL_FAILURE_MESSAGES[error.code][lang] }
   }
   if (error instanceof Error && error.message === 'agent_unavailable') {
-    return { status: 'service_unavailable', message: 'The answer service is unavailable. No answer is being released. Please try again shortly.' }
+    return {
+      status: 'service_unavailable',
+      message: lang === 'zh'
+        ? '问答服务当前不可用，未释放任何回答，请稍后重试。'
+        : 'The answer service is unavailable. No answer is being released. Please try again shortly.',
+    }
   }
-  return { status: 'answer_failed', message: 'The answer could not pass identity, source access, version, or persistence checks. No answer is being released. Please retry.' }
+  return {
+    status: 'answer_failed',
+    message: lang === 'zh'
+      ? '回答未能通过身份、来源权限、版本或持久化安全检查，未释放任何回答，请重试。'
+      : 'The answer could not pass identity, source access, version, or persistence checks. No answer is being released. Please retry.',
+  }
 }
