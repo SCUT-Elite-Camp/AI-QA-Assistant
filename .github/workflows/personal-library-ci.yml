@@ -56,7 +56,7 @@ jobs:
           data-pipeline/tests
           data-persistence/tests
           toolset/tests
-          -q
+          -q -l
 
       - uses: pnpm/action-setup@v6
         with:
