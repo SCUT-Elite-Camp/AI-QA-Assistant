@@ -56,6 +56,13 @@ def test_wiki_chunks_are_source_bound_and_preserve_section_and_order() -> None:
 
 
 def test_table_and_list_are_atomic_even_when_oversized() -> None:
+    """A table may split into row groups, but never loses a row or absorbs the list.
+
+    How many row groups an oversized table becomes depends on the token budget,
+    and `count_tokens` falls back to character counting when the local tokenizer
+    file is missing (it is not committed, so CI uses the fallback). Assert the
+    invariant instead of one machine-dependent chunk count.
+    """
     document = _document("Architecture", [
         ContentBlock(block_type=BlockType.HEADING, text="Results", level=1),
         ContentBlock(block_type=BlockType.TABLE, headers=["name", "value"],
@@ -63,8 +70,23 @@ def test_table_and_list_are_atomic_even_when_oversized() -> None:
         ContentBlock(block_type=BlockType.LIST, text="A complete action item."),
     ], size=80)
     chunks = build_wiki_chunks(document, max_chars=80)
-    assert [chunk.content_type for chunk in chunks] == ["table", "list"]
-    assert chunks[0].content.count("| A | 1 |") == 20
+    table_chunks = [chunk for chunk in chunks if chunk.content_type == "table"]
+    list_chunks = [chunk for chunk in chunks if chunk.content_type == "list"]
+    shape = {
+        "wiki": [
+            (chunk.content_type, len(chunk.source_spans), chunk.content[:60])
+            for chunk in chunks
+        ],
+        "evidence": [
+            (chunk.chunk_type, chunk.block_start, chunk.block_end, len(chunk.text))
+            for chunk in document.chunks
+        ],
+    }
+    assert table_chunks and len(list_chunks) == 1, shape
+    assert [chunk.content_type for chunk in chunks] == ["table"] * len(table_chunks) + ["list"], shape
+    assert sum(chunk.content.count("| A | 1 |") for chunk in table_chunks) == 20, shape
+    assert all(chunk.content.startswith("| name | value |") for chunk in table_chunks), shape
+    assert list_chunks[0].content == "- A complete action item.", shape
 
 
 def test_wiki_builder_discards_retrieval_overlap_not_source_content() -> None:

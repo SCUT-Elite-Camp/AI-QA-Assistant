@@ -442,6 +442,41 @@ def test_camelot_backend_normalizes_dataframe_and_pdf_coordinates(monkeypatch):
     assert artifacts[0].parser_name.startswith("camelot:")
 
 
+def test_camelot_stream_rejects_a_single_column_text_grid(monkeypatch):
+    """Whitespace splitting turns text lines into a one-column 'table'."""
+
+    class FakeValues:
+        def tolist(self):
+            return [["candidate text"], ["ordinary text"]]
+
+    class FakeFrame:
+        values = FakeValues()
+
+        def fillna(self, value):
+            return self
+
+        def astype(self, value):
+            return self
+
+    class FakeCamelotTable:
+        df = FakeFrame()
+        _bbox = (50, 100, 350, 300)
+        parsing_report = {"accuracy": 96.0, "whitespace": 5.0}
+
+    fake_module = types.SimpleNamespace(
+        read_pdf=lambda *args, **kwargs: [FakeCamelotTable()] if kwargs.get("flavor") == "stream" else [],
+    )
+    monkeypatch.setitem(sys.modules, "camelot", fake_module)
+
+    class FakeRect:
+        height = 400
+
+    class FakePage:
+        rect = FakeRect()
+
+    assert CamelotTableBackend().extract(FakePage(), 1, "source.pdf") == []
+
+
 def test_cross_page_tables_stitch_only_with_matching_headers_and_edge_positions():
     first = TableArtifact(
         table_id="page-1-table",
