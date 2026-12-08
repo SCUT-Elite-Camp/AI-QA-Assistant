@@ -8,7 +8,7 @@ import { multiInstanceEnabled } from '../../../utils/sharedRuntime'
 import { assertRuntimeWrite,emitRuntimeStage } from '../../../utils/runtimeExecution'
 import { logMemoryEvent } from '../../../utils/logger'
 import { agentFetch } from '../../../utils/agent-client'
-import { ChatAnswerFailure, classifyAgentFailure, classifyModelFailure, publicChatFailure } from '../../../utils/chatFailure'
+import { ChatAnswerFailure, classifyAgentFailure, classifyModelFailure, prefersChineseFailureMessage, publicChatFailure, publicNoRelevantContextMessage } from '../../../utils/chatFailure'
 import {
   recordAiCall,
   recordMemoryCompaction,
@@ -115,7 +115,9 @@ export async function executeChatTurn(event: HTTPEvent) {
   const startedAt = Date.now()
   let guardPhase = 'context'
   const stream = createUIMessageStream({
-    onError: () => 'The source access or evidence version could not be verified. Please sign in or retry.',
+    onError: () => prefersChineseFailureMessage(query)
+      ? '无法核验来源权限或证据版本，请重新登录或重试。'
+      : 'The source access or evidence version could not be verified. Please sign in or retry.',
     execute: async ({ writer }) => {
       const progress = (stage: string) => writer.write({ type: 'data-run-progress', transient: true, data: { stage } } as any)
       try {
@@ -267,7 +269,7 @@ export async function executeChatTurn(event: HTTPEvent) {
           writer.write({ type: 'start', messageId: statusId })
           writer.write({ type: 'data-answer-status', data: { status: 'no_relevant_context', persisted: false } } as any)
           writer.write({ type: 'text-start', id: statusId })
-          writer.write({ type: 'text-delta', id: statusId, delta: 'The accessible knowledge base does not contain enough evidence to answer this question. Add more information or refine your question.' })
+          writer.write({ type: 'text-delta', id: statusId, delta: publicNoRelevantContextMessage(query) })
           writer.write({ type: 'text-end', id: statusId })
           state.assistantContent = ''
           state.streamCompleted = true
@@ -322,7 +324,7 @@ export async function executeChatTurn(event: HTTPEvent) {
         writer.write({ type: 'data-answer-preview', transient: true, data: { messageId: assistantId, reset: true } } as any)
         if (liveReasoning) writer.write({ type: 'reasoning-end', id: assistantId })
         if (!responseStarted) writer.write({ type: 'start', messageId: assistantId })
-        const failure = publicChatFailure(timedOut ? new ChatAnswerFailure('answer_timeout') : error)
+        const failure = publicChatFailure(timedOut ? new ChatAnswerFailure('answer_timeout') : error, query)
         writer.write({ type: 'data-answer-status', data: { status: failure.status, persisted: false } } as any)
         writer.write({ type: 'text-start', id: 'access-error' })
         writer.write({ type: 'text-delta', id: 'access-error', delta: failure.message })

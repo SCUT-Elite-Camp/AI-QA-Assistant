@@ -12,7 +12,7 @@ from .sql_database import connect_database,shared_database_url
 
 KINDS={'prompt','dictionary','labels','constants'}
 RETRIEVAL_RULES={'scope_stop_words':['how','does','the','current','what','which','from','this','that','meeting','list','all','four','and','for','with','into','their','there','where']}
-RETRIEVAL_CONSTANTS={'cjk_bm25_weight':2.0,'default_bm25_weight':1.0}
+RETRIEVAL_CONSTANTS={'rrf_k':30,'cjk_bm25_weight':0.7,'default_bm25_weight':1.0}
 
 
 class ResourceUnavailable(RuntimeError):pass
@@ -60,14 +60,21 @@ def resource_default(name,value,kind):
     return get_or_load('static',{'name':name,'kind':kind,'code_hash':hashlib.sha256(canonical(value).encode()).hexdigest()},lambda:value)
 
 
-def publish(name,kind,value,*,only_missing=False):
+def publish(name,kind,value,*,only_missing=False,expected: tuple[int,str] | None = None) -> bool:
     """Explicit deployment operation, never called while answering a question."""
     validate(name,kind,value)
     encoded=canonical(value);digest=hashlib.sha256(encoded.encode()).hexdigest()
     with closing(connect_database(database_url())) as db,db:
-        if only_missing:
-            db.execute('INSERT INTO application_resources(name,kind,version,content_hash,payload_json,updated_at) VALUES(?,?,1,?,?,?) ON CONFLICT(name) DO NOTHING',(name,kind,digest,encoded,int(time.time())))
+        if expected is not None:
+            version, previous_hash = expected
+            cursor = db.execute('''UPDATE application_resources
+                SET kind=?,content_hash=?,payload_json=?,updated_at=?,version=version+1
+                WHERE name=? AND version=? AND content_hash=?''',
+                (kind,digest,encoded,int(time.time()),name,version,previous_hash))
+        elif only_missing:
+            cursor = db.execute('INSERT INTO application_resources(name,kind,version,content_hash,payload_json,updated_at) VALUES(?,?,1,?,?,?) ON CONFLICT(name) DO NOTHING',(name,kind,digest,encoded,int(time.time())))
         else:
-            db.execute('''INSERT INTO application_resources(name,kind,version,content_hash,payload_json,updated_at)
+            cursor = db.execute('''INSERT INTO application_resources(name,kind,version,content_hash,payload_json,updated_at)
                 VALUES(?,?,1,?,?,?) ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,
                 version=application_resources.version+1,content_hash=excluded.content_hash,payload_json=excluded.payload_json,updated_at=excluded.updated_at''',(name,kind,digest,encoded,int(time.time())))
+        return cursor.rowcount == 1

@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 import json
 import logging
 import math
@@ -23,6 +24,9 @@ _PROVENANCE_RESULT_FIELDS = (
     "chunk_type", "block_id", "table_id", "page_number", "bbox_json", "metadata_json",
     "page_regions",
 )
+_DEFAULT_RRF_K = 30
+_FUSION_AUDIT_META: ContextVar[Optional[Dict[str, Any]]] = ContextVar("search_tool_fusion_audit_meta", default=None)
+_ACTIVE_FUSION_CONFIG: ContextVar[Optional[Dict[str, Any]]] = ContextVar("search_tool_active_fusion_config", default=None)
 
 
 class RetrievalError(Exception):
@@ -167,7 +171,7 @@ def _normalize_public_filters(filters: Optional[Dict]) -> Dict:
         raise RetrievalParameterError(f"invalid_filters: {exc}") from exc
 
 
-def _hybrid_search(vector_rows: list[dict], bm25_rows: list[dict], top_k: int, rrf_k: int = 60, bm25_weight: float = 1.0) -> list[dict]:
+def _hybrid_search(vector_rows: list[dict], bm25_rows: list[dict], top_k: int, rrf_k: int = _DEFAULT_RRF_K, bm25_weight: float = 1.0) -> list[dict]:
     vector_rank = {_chunk_key(row): rank for rank, row in enumerate(vector_rows, start=1)}
     bm25_rank = {_chunk_key(row): rank for rank, row in enumerate(bm25_rows, start=1)}
     vector_scores = {_chunk_key(row): row["vector_score"] for row in vector_rows}
@@ -186,6 +190,7 @@ def _hybrid_search(vector_rows: list[dict], bm25_rows: list[dict], top_k: int, r
             rrf_score += bm25_weight / (rrf_k + bm25_rank[key])
 
         merged[key]["score"] = rrf_score
+        merged[key]["vector_score"] = vector_scores.get(key, 0.0)
         merged[key]["bm25_score"] = bm25_scores.get(key, 0.0)
 
     rows = list(merged.values())
@@ -210,9 +215,16 @@ class SearchTool(BaseTool):
         documents_dir: Optional[str] = None,
         logger: Optional[logging.Logger] = None,
         min_score: float = 0.0,
-        rrf_k: int = 60,
+        rrf_k: Optional[int] = None,
     ):
         from data_persistence.documents import resolve_documents_dir
+
+        if rrf_k is not None:
+            self._validate_rrf_k(
+                rrf_k,
+                exc_type=RetrievalParameterError,
+                message="rrf_k must be an integer from 1 to 200",
+            )
 
         default_documents_dir = resolve_documents_dir()
         self.documents_dir = (
@@ -223,9 +235,10 @@ class SearchTool(BaseTool):
 
         self.backend = backend
         self.logger = logger or logging.getLogger(__name__)
-        self.latest_results = []
+        self.latest_results: List[Dict[str, Any]] = []
         self.min_score = min_score
-        self.rrf_k = rrf_k
+        self._explicit_rrf_k = rrf_k
+        self.rrf_k = _DEFAULT_RRF_K if rrf_k is None else rrf_k
 
         self._milvus_store = None
         self._bm25_index = None
@@ -414,6 +427,8 @@ class SearchTool(BaseTool):
         except Exception as exc:
             if getattr(exc, "source_access_failure", False):
                 raise
+            if isinstance(exc, RetrievalParameterError):
+                raise
             self._log(trace_id or "-", mode, top_k, 0, int((time.perf_counter() - started) * 1000), [])
             raise RetrievalError("retrieval_error: direct search failed") from exc
         self._log(trace_id or "-", mode, top_k, len(rows), int((time.perf_counter() - started) * 1000),
@@ -563,24 +578,117 @@ class SearchTool(BaseTool):
                 matching.append(doc_id)
         return {**filters, "doc_ids": matching} if matching else filters
 
-    @observe_stage("fused_candidates")
+    @staticmethod
+    def _validate_rrf_k(value: Any, *, exc_type: type[Exception], message: str) -> int:
+        if type(value) is not int or not 1 <= value <= 200:
+            raise exc_type(message)
+        return value
+
+    @staticmethod
+    def _validate_weight(value: Any, *, exc_type: type[Exception], message: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise exc_type(message)
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise exc_type(message) from exc
+        if not math.isfinite(numeric) or not 0.1 <= numeric <= 10.0:
+            raise exc_type(message)
+        return numeric
+
+    @classmethod
+    def _parse_env_rrf_k(cls, name: str, default: int) -> int:
+        raw = os.getenv(name)
+        if raw is None:
+            return default
+        stripped = raw.strip()
+        message = f"{name} must be an integer from 1 to 200"
+        if not re.fullmatch(r"[+-]?\d+", stripped):
+            raise RetrievalParameterError(message)
+        try:
+            parsed = int(stripped)
+        except ValueError as exc:
+            raise RetrievalParameterError(message) from exc
+        return cls._validate_rrf_k(parsed, exc_type=RetrievalParameterError, message=message)
+
+    @classmethod
+    def _parse_env_weight(cls, name: str, default: float) -> float:
+        raw = os.getenv(name)
+        if raw is None:
+            return default
+        stripped = raw.strip()
+        message = f"{name} must be a number from 0.1 to 10.0"
+        if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", stripped):
+            raise RetrievalParameterError(message)
+        try:
+            weight = float(stripped)
+        except (ValueError, OverflowError) as exc:
+            raise RetrievalParameterError(message) from exc
+        return cls._validate_weight(weight, exc_type=RetrievalParameterError, message=message)
+
+    def _resolve_fusion_config(self) -> Dict[str, Any]:
+        active = _ACTIVE_FUSION_CONFIG.get()
+        if active is not None:
+            return active
+        constants = resource('retrieval.constants', RETRIEVAL_CONSTANTS, 'constants')
+        if not isinstance(constants, dict):
+            raise ValueError('invalid_retrieval_constants')
+        cjk_w = self._validate_weight(
+            constants.get('cjk_bm25_weight'),
+            exc_type=ValueError,
+            message='invalid_retrieval_constants',
+        )
+        default_w = self._validate_weight(
+            constants.get('default_bm25_weight'),
+            exc_type=ValueError,
+            message='invalid_retrieval_constants',
+        )
+        db_rrf_k = self._validate_rrf_k(
+            constants['rrf_k'] if 'rrf_k' in constants else _DEFAULT_RRF_K,
+            exc_type=ValueError,
+            message='invalid_retrieval_constants',
+        )
+        base_rrf_k = self._explicit_rrf_k if self._explicit_rrf_k is not None else db_rrf_k
+        effective_rrf_k = self._parse_env_rrf_k("RETRIEVAL_RRF_K", base_rrf_k)
+
+        return {
+            'rrf_k': effective_rrf_k,
+            'cjk_bm25_weight': self._parse_env_weight("RETRIEVAL_CJK_BM25_WEIGHT", cjk_w),
+            'default_bm25_weight': self._parse_env_weight("RETRIEVAL_DEFAULT_BM25_WEIGHT", default_w),
+        }
+
     def _search_internal(self, query: str, top_k: int, mode: str, filters: Dict) -> List[Dict]:
-        identity=self._cache_identity(query,top_k,mode,filters) if cache_enabled('rag') else None
-        if identity is None:
-            rows = self._search_uncached(query,top_k,mode,filters)
-            audit_stage("candidate_cache", rows, cache_hit=False)
+        fusion_meta: Dict[str, Any] = {}
+        active_fusion: Optional[Dict[str, Any]] = None
+        if mode == "hybrid" and self.backend is None and not self._has_empty_doc_id_allowlist(filters):
+            active_fusion = self._resolve_fusion_config()
+            fusion_meta["rrf_k"] = active_fusion["rrf_k"]
+            fusion_meta["lexical_weight"] = (
+                active_fusion["cjk_bm25_weight"] if re.search(r"[\u3400-\u9fff]", query) else active_fusion["default_bm25_weight"]
+            )
+        audit_token = _FUSION_AUDIT_META.set(fusion_meta)
+        fusion_token = _ACTIVE_FUSION_CONFIG.set(active_fusion)
+        try:
+            identity=self._cache_identity(query,top_k,mode,filters) if cache_enabled('rag') else None
+            if identity is None:
+                rows = self._search_uncached(query,top_k,mode,filters)
+                audit_stage("candidate_cache", rows, cache_hit=False)
+            else:
+                # Cache raw candidates, never permission decisions or released answers.
+                # Normalization, current-source matching, reranking and AccessGuard
+                # capture still execute after every cache hit.
+                loaded = []
+                def load_candidates():
+                    loaded.append(True)
+                    return self._search_uncached(query,top_k,mode,filters)
+                rows = get_or_load('rag',identity,load_candidates,
+                    cache_when=lambda rows:isinstance(rows,list) and bool(rows))
+                audit_stage("candidate_cache", rows, cache_hit=not bool(loaded))
+            audit_stage("fused_candidates", rows, **fusion_meta)
             return rows
-        # Cache raw candidates, never permission decisions or released answers.
-        # Normalization, current-source matching, reranking and AccessGuard
-        # capture still execute after every cache hit.
-        loaded = []
-        def load_candidates():
-            loaded.append(True)
-            return self._search_uncached(query,top_k,mode,filters)
-        rows = get_or_load('rag',identity,load_candidates,
-            cache_when=lambda rows:isinstance(rows,list) and bool(rows))
-        audit_stage("candidate_cache", rows, cache_hit=not bool(loaded))
-        return rows
+        finally:
+            _ACTIVE_FUSION_CONFIG.reset(fusion_token)
+            _FUSION_AUDIT_META.reset(audit_token)
 
     def _cache_identity(self,query,top_k,mode,filters):
         actor=current_actor()
@@ -592,13 +700,14 @@ class SearchTool(BaseTool):
         for doc_id in sorted(set(ids)):
             if not isinstance(doc_id,str) or any(char in doc_id for char in ('/', '\\', ':')) or doc_id in {'.','..'}:return None
             stamps.append([doc_id,file_stamp(self.documents_dir/f'{doc_id}.json')])
-        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','EMBEDDING_MODEL','EMBEDDING_DIM','EMBEDDING_DIMENSION','OPENAI_BASE_URL','LLM_API_BASE','RERANK_ENABLED','RERANK_CANDIDATE_K','RAG_CACHE_INDEX_VERSION','VECTOR_STORE_BACKEND','SQLITE_VECTOR_PATH','ONNX_EMBEDDING_MODEL_PATH')}
+        config={name:os.getenv(name,'') for name in ('MILVUS_HOST','MILVUS_PORT','MILVUS_COLLECTION','LOCAL_EMBEDDING_MODEL_PATH','LOCAL_EMBEDDING_MODEL_NAME','LOCAL_EMBEDDING_MODEL_DIM','EMBEDDING_PROVIDER','EMBEDDING_MODEL','EMBEDDING_DIM','EMBEDDING_DIMENSION','OPENAI_BASE_URL','LLM_API_BASE','RERANK_ENABLED','RERANK_CANDIDATE_K','RETRIEVAL_CANDIDATE_K','RETRIEVAL_RRF_K','RETRIEVAL_CJK_BM25_WEIGHT','RETRIEVAL_DEFAULT_BM25_WEIGHT','RAG_CACHE_INDEX_VERSION','VECTOR_STORE_BACKEND','SQLITE_VECTOR_PATH','ONNX_EMBEDDING_MODEL_PATH')}
         if os.getenv('VECTOR_STORE_BACKEND') == 'sqlite_vec':
             config['sqlite_index_stamp'] = file_stamp(Path(os.environ['SQLITE_VECTOR_PATH']))
-        return {'actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':self.rrf_k,
+        fusion = self._resolve_fusion_config() if (mode == 'hybrid' and self.backend is None) else None
+        return {'actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':fusion['rrf_k'] if fusion else self.rrf_k,
                 'catalog':str(self.documents_dir.resolve()),'documents':stamps,'config':config,
                 'bm25':[str(self.bm25_path.resolve()),file_stamp(self.bm25_path)],
-                'ranking_constants':resource('retrieval.constants',RETRIEVAL_CONSTANTS,'constants') if mode=='hybrid' else None,
+                'ranking_constants':fusion if fusion is not None else (resource('retrieval.constants',RETRIEVAL_CONSTANTS,'constants') if mode=='hybrid' else None),
                 'backend':getattr(self.backend,'cache_identity','milvus-bm25')}
 
     def _search_uncached(self, query: str, top_k: int, mode: str, filters: Dict) -> List[Dict]:
@@ -613,7 +722,15 @@ class SearchTool(BaseTool):
         if mode == "vector":
             return self._vector_search(query, candidate_limit, filters)[:top_k]
         if mode == "bm25":
-            return self._bm25_search(query, candidate_limit, filters)[:top_k]
+            return [
+                {k: v for k, v in row.items() if k not in {"raw_bm25_score", "_bm25_matched"}}
+                for row in self._bm25_search(query, candidate_limit, filters)[:top_k]
+            ]
+
+        fusion = self._resolve_fusion_config()
+        lexical_weight = float(
+            fusion['cjk_bm25_weight'] if re.search(r"[\u3400-\u9fff]", query) else fusion['default_bm25_weight']
+        )
 
         vector_rows = []
         try:
@@ -622,17 +739,36 @@ class SearchTool(BaseTool):
             skip_write()  # Do not keep a degraded fallback after recovery.
             self.logger.warning(f"Vector search failed, falling back to BM25: {e}")
 
-        bm25_rows = self._bm25_search(query, candidate_limit, filters)
+        bm25_rows = self._bm25_search(query, candidate_limit, filters, only_matched=True)
+        # Filter unmatched BM25 padding BEFORE RRF while retaining real lexical
+        # hits (including non-positive BM25 scores when query terms are common).
+        matched_bm25_rows = []
+        matched_raw_scores = []
+        for row in bm25_rows:
+            if row.get("_bm25_matched"):
+                clean_row = {
+                    k: v for k, v in row.items()
+                    if k not in {"raw_bm25_score", "_bm25_matched"}
+                }
+                matched_bm25_rows.append(clean_row)
+                matched_raw_scores.append(_safe_float(row.get("raw_bm25_score", row.get("bm25_score", 0.0))))
+        if matched_bm25_rows and len(matched_bm25_rows) != len(bm25_rows):
+            norm_bm25 = _normalize_scores(matched_raw_scores)
+            for row, score in zip(matched_bm25_rows, norm_bm25):
+                row["score"] = score
+                row["bm25_score"] = score
+
+        audit_meta = _FUSION_AUDIT_META.get()
+        if audit_meta is not None:
+            audit_meta["rrf_k"] = fusion["rrf_k"]
+            audit_meta["lexical_weight"] = lexical_weight
+            audit_meta["bm25_matched_count"] = len(matched_bm25_rows)
+
         if not vector_rows:
-            return bm25_rows[:top_k]
-        if not bm25_rows:
+            return matched_bm25_rows[:top_k]
+        if not matched_bm25_rows:
             return vector_rows[:top_k]
-        # The active English embedding is weak on CJK queries. Preserve both
-        # channels while giving explicit lexical matches more rank weight.
-        constants=resource('retrieval.constants',RETRIEVAL_CONSTANTS,'constants')
-        lexical_weight = float(constants['cjk_bm25_weight'] if re.search(r"[\u3400-\u9fff]", query) else constants['default_bm25_weight'])
-        if not math.isfinite(lexical_weight) or not .1<=lexical_weight<=10:raise ValueError('invalid_retrieval_constants')
-        return _hybrid_search(vector_rows, bm25_rows, top_k, self.rrf_k, lexical_weight)
+        return _hybrid_search(vector_rows, matched_bm25_rows, top_k, fusion["rrf_k"], lexical_weight)
 
     @staticmethod
     def _has_empty_doc_id_allowlist(filters: Dict) -> bool:
@@ -695,9 +831,15 @@ class SearchTool(BaseTool):
         return rows
 
     @observe_stage("bm25_candidates")
-    def _bm25_search(self, query: str, top_k: int, filters: Dict) -> List[Dict]:
+    def _bm25_search(self, query: str, top_k: int, filters: Dict, *, only_matched: bool = False) -> List[Dict]:
         try:
-            hits = self.bm25_index.search(query, top_k=top_k, filters=filters)
+            search_matched = getattr(self.bm25_index, "search_matched", None) if only_matched else None
+            if callable(search_matched):
+                hits = search_matched(query, top_k=top_k, filters=filters)
+                from_matched = True
+            else:
+                hits = self.bm25_index.search(query, top_k=top_k, filters=filters)
+                from_matched = False
         except Exception as e:
             raise RetrievalError(f"bm25_search_failed: {e}") from e
 
@@ -705,13 +847,19 @@ class SearchTool(BaseTool):
         for hit in hits:
             doc_id = hit.get("doc_id")
             chunk_index = hit.get("chunk_index")
+            raw_score = _safe_float(hit.get("score", 0.0))
+            lexical_match = True if from_matched else (
+                bool(hit["lexical_match"]) if "lexical_match" in hit else (raw_score > 0.0)
+            )
             row = {
                 "doc_id": doc_id,
                 "chunk_index": chunk_index,
                 "chunk_text": hit.get("chunk_text", hit.get("text")),
-                "score": hit.get("score", 0.0),
+                "score": raw_score,
                 "vector_score": 0.0,
-                "bm25_score": hit.get("score", 0.0),
+                "bm25_score": raw_score,
+                "raw_bm25_score": raw_score,
+                "_bm25_matched": lexical_match,
             }
 
             doc_meta = self._load_document_meta(str(doc_id))

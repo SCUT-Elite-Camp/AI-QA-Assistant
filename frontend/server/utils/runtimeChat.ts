@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { HTTPError } from 'nitro'
 import type { HTTPEvent } from 'nitro/h3'
 import { sql } from 'drizzle-orm'
+import { publicMessageLanguage } from '../../shared/utils/queryLanguage'
 import { prepareChatTurn } from '../routes/api/chats/[id].post'
 import { persistCurrentUserMessage } from './messageLifecycle'
 import { multiInstanceEnabled, runtimeNamespace, runtimeRedis } from './sharedRuntime'
@@ -30,19 +31,20 @@ export async function admitSubmission(actorId: string) {
 
 export async function submitChatRun(event: HTTPEvent) {
   if (!multiInstanceEnabled()) throw new HTTPError({ statusCode: 404 })
-  const { actor,chat,body,last,safeParts,db } = await prepareChatTurn(event)
+  const { actor,chat,body,last,query,safeParts,db } = await prepareChatTurn(event)
   const requestKey = event.req.headers.get('Idempotency-Key') || last.id
   if (requestKey.length>200) throw new HTTPError({ statusCode:400,statusMessage:'invalid_idempotency_key' })
   const request = { ...body, messages:[{...last,parts:safeParts}] }
   const encoded = canonical(request)
   if(encoded.length>262144)throw new HTTPError({statusCode:413,statusMessage:'question_payload_too_large'})
   const fingerprint = createHash('sha256').update(encoded).digest('hex')
+  const responseLanguage = publicMessageLanguage(query)
   return db.transaction(async tx => {
     await executeSharedSql(tx,sql`SELECT pg_advisory_xact_lock(hashtextextended('runtime-admission',0))`)
     const existing = rows<{id:string,request_hash:string}>(await executeSharedSql(tx,sql`SELECT id,request_hash FROM runtime_runs WHERE actor_id=${actor.userId} AND kind='chat' AND request_key=${requestKey}`))[0]
     if (existing) {
       if (existing.request_hash!==fingerprint) throw new HTTPError({statusCode:409,statusMessage:'idempotency_payload_conflict'})
-      return { run_id:existing.id,events_url:`/api/chat-runs/${existing.id}/events`,actor_scope:createHash('sha256').update(actor.userId).digest('hex') }
+      return { run_id:existing.id,events_url:`/api/chat-runs/${existing.id}/events`,actor_scope:createHash('sha256').update(actor.userId).digest('hex'),response_language:responseLanguage }
     }
     await admitSubmission(actor.userId)
     const pending = rows<{n:string}>(await executeSharedSql(tx,sql`SELECT count(*) AS n FROM runtime_runs WHERE kind='chat' AND state='queued'`))[0]
@@ -61,7 +63,7 @@ export async function submitChatRun(event: HTTPEvent) {
     const commandId=randomUUID()
     const command=JSON.stringify({schema_version:1,command_id:commandId,run_id:runId,kind:'chat'})
     await executeSharedSql(tx,sql`INSERT INTO runtime_outbox(id,run_id,category,payload_json,created_at) VALUES(${commandId},${runId},'command',${command},${now})`)
-    return {run_id:runId,events_url:`/api/chat-runs/${runId}/events`,actor_scope:createHash('sha256').update(actor.userId).digest('hex')}
+    return {run_id:runId,events_url:`/api/chat-runs/${runId}/events`,actor_scope:createHash('sha256').update(actor.userId).digest('hex'),response_language:responseLanguage}
   }).catch(error=>{
     if(error instanceof HTTPError)throw error
     let cause:unknown=error

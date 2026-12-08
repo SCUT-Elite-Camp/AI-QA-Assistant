@@ -18,6 +18,7 @@ from agent.service.permission_service import PermissionResolutionError
 from agent.tools.argument_validation import parse_arguments
 from agent.tools.executor import ToolExecutor
 from data_persistence.static_resources import resource
+from agent.prompt.language import localized_text, resolve_response_language, response_language_directive, system_language_instruction
 from agent.prompt.templates import DIRECT_ANSWER_INSTRUCTION
 
 
@@ -45,12 +46,13 @@ class AgentRunner:
                    and not tool["function"]["name"].startswith("wiki_")]
         allowed = {tool["function"]["name"] for tool in schemas}
         schemas += CONTROL_TOOLS
-        base = [{"role": "system", "content": resource('prompt.thinking.agent',AGENT_INSTRUCTION)}, *(history or []),
+        base = [{"role": "system", "content": resource('prompt.thinking.agent',AGENT_INSTRUCTION) + "\n\n" + system_language_instruction(query_plan.original_query, for_agent=True)}, *(history or []),
                 {"role": "user", "content": query_plan.original_query}]
         # Scope is trusted server data; never interpolate credentials into prompts.
         scope = {"filters": query_plan.filters, "required_source_types": list(required_sources),
                  "required_attachment_ids": list(required_attachments),
-                 "knowledge_evidence_required": require_evidence}
+                 "knowledge_evidence_required": require_evidence,
+                 "response_language": resolve_response_language(query_plan.original_query)}
         if soul_content:
             scope["verified_topic_context"] = soul_content
         base.append({"role": "user", "content": "[SERVER_SCOPE]\n" + json.dumps(scope, ensure_ascii=False)})
@@ -156,8 +158,15 @@ class AgentRunner:
                         continue
                     return finish(StopReason.CLARIFICATION_REQUIRED, message=question.strip())
                 if action == "insufficient":
-                    return finish(StopReason.NO_RELEVANT_CONTEXT, "insufficient_evidence",
-                                  "The available sources do not support an answer.")
+                    return finish(
+                        StopReason.NO_RELEVANT_CONTEXT,
+                        "insufficient_evidence",
+                        localized_text(
+                            query_plan.original_query,
+                            zh="当前可用资料不足以支持回答该问题。",
+                            en="The available sources do not support an answer.",
+                        ),
+                    )
                 present = {item["source_type"] for item in selected}
                 files = {item.get("attachment_id") or item["doc_id"] for item in selected if item["source_type"] == "attachment"}
                 if (require_evidence and not selected) or set(required_sources) - present or set(required_attachments) - files:
@@ -172,9 +181,11 @@ class AgentRunner:
                 else:
                     system = resource('prompt.thinking.answer',ANSWER_INSTRUCTION) + ("\n" + GROUNDING_INSTRUCTION if selected else
                         "\nNo document sources are enabled. Answer without invented document citations.")
+                system += "\n\n" + system_language_instruction(query_plan.original_query)
                 answer_messages = [{"role": "system", "content": system}, *(history or []),
                     {"role": "user", "content": "Original question:\n" + query_plan.original_query +
-                     "\nCurrent source view (references define exact quote scopes):\n" + view}]
+                     "\nCurrent source view (references define exact quote scopes):\n" + view +
+                     "\n\n" + response_language_directive(query_plan.original_query)}]
                 if soul_content:
                     answer_messages.append({"role": "user", "content": "Verified topic context:\n" + soul_content})
                 if feedback:
@@ -227,7 +238,15 @@ class AgentRunner:
         except BudgetExceeded as exc:
             return finish(StopReason.QUALITY_VALIDATION_FAILED if rejected else StopReason.POLICY_LIMIT, str(exc))
         except VerificationUnavailable as exc:
-            return finish(StopReason.TOOL_ERROR, str(exc), "Claim verification is unavailable.")
+            return finish(
+                StopReason.TOOL_ERROR,
+                str(exc),
+                localized_text(
+                    query_plan.original_query,
+                    zh="证据核验服务当前不可用，请稍后重试。",
+                    en="Claim verification is unavailable.",
+                ),
+            )
         except PermissionResolutionError:
             raise
         except Exception as exc:

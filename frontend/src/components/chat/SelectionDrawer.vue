@@ -10,6 +10,7 @@ import { useRouter } from 'vue-router'
 import { useToast } from '@nuxt/ui/composables'
 import { useCsrf } from '../../composables/useCsrf'
 import { useChats } from '../../composables/useChats'
+import { prefersChineseFailureMessage } from '../../../shared/utils/queryLanguage'
 import ChatMessageContent from './message/MessageContent.vue'
 import ChatIndicator from './Indicator.vue'
 
@@ -35,6 +36,7 @@ const inputRef = ref<HTMLTextAreaElement>()
 const quoteExpanded = ref(false)
 const tempChatId = ref<string>()
 const savedMessageIds = ref<string[]>([])
+const lastSubmittedQuery = ref('')
 const saving = ref(false)
 const copiedMessageId = ref<string>()
 const { copy, copied } = useClipboard()
@@ -64,10 +66,17 @@ function createChat() {
     onError(error) {
       let message = error.message
       if (typeof message === 'string' && message[0] === '{') {
-        try { message = JSON.parse(message).message || message } catch { /* keep */ }
+        try {
+          const parsed = JSON.parse(message)
+          message = parsed.message || parsed.statusMessage || message
+        } catch { /* keep */ }
       }
+      const queryForLang = lastSubmittedQuery.value || props.selectedText
       const description = /^(agent_unavailable|unverified_answer|persistent_memory_disabled)$/.test(message)
-        ? 'Please try again. The selection conversation could not be completed.' : message
+        ? (prefersChineseFailureMessage(queryForLang)
+          ? '划词问答未能完成，请稍后重试。'
+          : 'Please try again. The selection conversation could not be completed.')
+        : message
       toast.add({ title: 'Could not answer', description, icon: 'i-lucide-alert-circle', color: 'error' })
     }
   })
@@ -95,6 +104,7 @@ watch(() => props.open, (val) => {
   if (val) {
     tempChatId.value = undefined
     savedMessageIds.value = []
+    lastSubmittedQuery.value = ''
     quoteExpanded.value = false
     chatInstance.value = createChat()
     nextTick(() => inputRef.value?.focus())
@@ -102,12 +112,14 @@ watch(() => props.open, (val) => {
   if (!val) {
     chatInstance.value.stop()
     input.value = ''
+    lastSubmittedQuery.value = ''
   }
 })
 
 function handleSubmit() {
   const text = input.value.trim()
   if (!text || busy.value) return
+  lastSubmittedQuery.value = text
   chatInstance.value.sendMessage({ text })
   input.value = ''
 }

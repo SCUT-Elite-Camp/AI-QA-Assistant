@@ -54,17 +54,21 @@ key 使用摘要，不暴露原问题、用户名或数据库 URL；payload 使�
 # 仅插入缺失默认资源，不覆盖已有发布。变量由部署环境注入。
 python -m cache_resources seed
 
+# 显式升级未自定义的旧版内置资源（必须指定 --all 或 --name；默认跳过已自定义或内容未变的资源，--force 可强制覆盖）。
+python -m cache_resources sync-builtins --all
+python -m cache_resources sync-builtins --name prompt.fast.grounded
+
 # prompt 文件是 UTF-8 文本；dictionary/labels/constants 文件是 JSON。
 python -m cache_resources put --name prompt.fast.grounded --kind prompt --file C:/deployment/grounded-prompt.txt
 python -m cache_resources put --name retrieval.rules --kind dictionary --file C:/deployment/retrieval-rules.json
 python -m cache_resources put --name retrieval.constants --kind constants --file C:/deployment/retrieval-constants.json
 ```
 
-真实调用点包括 Fast/Thinking/legacy system instructions、scope stop words、混合检索语言权重和 mode 标签，种子共 9 项。`retrieval.rules` 使用 `scope_stop_words` 字符串数组；`retrieval.constants` 使用 `cjk_bm25_weight` 和 `default_bm25_weight`，限制为 0.1–10；`retrieval.labels` 必须仍为 vector/bm25/hybrid 三种已实现 mode。其他业务资源可通过 `resource(name, default, kind)` 读取，不能绕过类型契约或作为业务事实证据。
+真实调用点包括 Fast/Thinking/legacy system instructions、scope stop words、混合检索语言权重和 mode 标签，种子共 9 项（`prompt.fast.direct` 与 `prompt.thinking.answer.direct` 为可选代码默认资源，不随 `seed` 写入数据库，可按需通过 `put` 发布）。`retrieval.rules` 使用 `scope_stop_words` 字符串数组；`retrieval.constants` 使用 `rrf_k`（默认 `30`，允许 `1–200`）、`cjk_bm25_weight`（默认 `0.7`）和 `default_bm25_weight`（默认 `1.0`，权重均限制为 `0.1–10.0`），且支持通过环境变量 `RETRIEVAL_RRF_K`、`RETRIEVAL_CJK_BM25_WEIGHT`、`RETRIEVAL_DEFAULT_BM25_WEIGHT` 覆盖并纳入 RAG 缓存键（Compose 默认不注入这些覆盖变量）；`retrieval.labels` 必须仍为 vector/bm25/hybrid 三种已实现 mode。其他业务资源可通过 `resource(name, default, kind)` 读取，不能绕过类型契约或作为业务事实证据。
 
 发布原子提升版本并重算 hash，下次读新版本头，旧 key 自动失配。不要原地改 payload 而保留版本/hash；不匹配将拒绝。缺少可选资源行时保留代码默认值；启用数据库资源后，数据库不可用/类型或 hash 错误将拒绝使用，不静默返回旧 Redis 配置。发布是运维行为，需要业务表写权限保护和回答质量验收，浏览器问句不能改变模板。
 
-代码小常量原本已在进程内，单纯绕经 Redis 不保证更快；主要收益是跨实例复用 DB payload、上下文正文和重复召回。默认 prompt 内容未改变，本次未覆盖真实业务模板。
+代码小常量原本已在进程内，单纯绕经 Redis 不保证更快；主要收益是跨实例复用 DB payload、上下文正文和重复召回。内置默认 prompt 已包含语言对齐要求，运行期也会在数据库模板后追加逐轮语言指令。旧版内置项可用 `sync-builtins --all` 或指定 `--name` 升级。默认跳过内容未变及已自定义的资源；`--force` 允许覆盖自定义资源。任何在同步期间被另一个发布操作更新的资源都会跳过并单独计数。
 
 ## 验证范围
 
