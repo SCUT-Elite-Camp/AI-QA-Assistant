@@ -22,12 +22,34 @@ def test_explicit_thinking_resolves_to_thinking() -> None:
     assert profile.mode is ExecutionMode.THINKING
 
 
-def test_auto_is_a_thinking_alias_even_for_simple_qa() -> None:
+@pytest.mark.parametrize(("query", "mode", "reason"), [
+    ("According to Release Notes, what date is listed for launch?", ExecutionMode.FAST, "auto_focused_fact"),
+    ("Compare Release Notes and the Rollout Guide.", ExecutionMode.THINKING, "auto_complex_question"),
+    ("对比发布记录和部署手册中的版本差异。", ExecutionMode.THINKING, "auto_complex_question"),
+    ("What is 17 plus 25? Reply with the number only.", ExecutionMode.THINKING, "auto_evidence_required"),
+])
+def test_auto_routes_by_complexity(query, mode, reason) -> None:
     profile = ExecutionProfileResolver().resolve(
         "auto", exploration_mode="auto",
+        request=ChatRequest(query=query),
     )
+    assert profile.mode is mode
+    assert profile.reason == reason
+
+
+def test_auto_routes_grounded_follow_up_to_thinking():
+    request = ChatRequest(query="What is the purpose of that feature?", is_first_message=False)
+    profile = ExecutionProfileResolver().resolve("auto", exploration_mode="auto", request=request)
     assert profile.mode is ExecutionMode.THINKING
-    assert profile.reason == "auto_alias_thinking"
+    assert profile.reason == "auto_contextual_follow_up"
+
+
+def test_auto_routes_fact_with_a_multi_document_plan_scope_to_thinking():
+    request = ChatRequest(query="According to the notes, what is the launch date?")
+    profile = ExecutionProfileResolver().resolve("auto", exploration_mode="auto", request=request,
+        query_plan=_plan(filters={"doc_ids": ["a", "b"]}))
+    assert profile.mode is ExecutionMode.THINKING
+    assert profile.reason == "auto_multiple_sources"
 
 
 def test_omitted_mode_defaults_to_fast_for_supported_simple_qa() -> None:

@@ -55,7 +55,7 @@ Agent loop. The Prompt owns clarification, query rewriting and strategy choice;
 there is no separate intent classifier, router, planner or completeness model.
 Every control/answer request and failed provider attempt consumes one shared
 budget. A provider call has one HTTP attempt and no model fallback.
-`auto` aliases Thinking. Both modes use structural internal `retrieval_sources`
+`auto` selects Fast or Thinking before retrieval using the [mode policy](chat_mode_contract.md). Both pipelines use structural internal `retrieval_sources`
 preferences (enterprise_kb/personal_library/conversation_attachment); these
 preferences never grant permissions. Selected files and explicit sources remain
 mandatory; an optional empty default library does not block enterprise answers.
@@ -136,18 +136,18 @@ Endpoint requires header: `Authorization: Bearer <AGENT_API_KEY>`.
 The endpoint runs the CP2 orchestration flow:
 
 ```text
-request validation / current identity -> explicit mode dispatch
+request validation / current identity -> explicit mode or Auto complexity selection
   fast -> FastPipeline -> original-query search_direct / fixed file tools
        -> one answer call -> deterministic citation/source checks
-  thinking / auto -> ThinkingPipeline -> original question + permitted tools
+  thinking -> ThinkingPipeline -> original question + permitted tools
        -> budgeted AgentRunner -> tool observations / catalog / batch full reads
-       -> tool-free grounded answer -> binding -> MiniCheck
-          -> supported: release; unconfirmed: feedback into the same Agent loop
+       -> tool-free grounded answer -> exact source binding
+          -> bound: release after current source checks; rejected: bounded repair
   -> common response or SSE delivery, current source rechecks
 ```
 
 Chat never creates a Research Job. Research remains the separate manual
-`/api/research/jobs` entry with its approval flow. No question-intent route exists.
+`/api/research/jobs` entry with its approval flow.
 
 The Agent does not cache or restore conversation history by `session_id`. The
 Web/BFF must explicitly include a trusted `memory_context` on the internal
@@ -250,8 +250,8 @@ Fields:
 - `weight_mode`: Optional execution preference; defaults to `fast` when omitted.
   `fast` uses the independent original-query, fixed-tool, single-generation pipeline.
   Unsupported requests end explicitly. `thinking` uses planning and the bounded
-  tool-selection runner; `auto` is a compatibility alias for Thinking. Only `auto`, `fast`, and
-  `thinking` are accepted. The JSON response shape is unchanged.
+  tool-selection runner. `auto` applies a local complexity policy. Only `auto`, `fast`, and
+  `thinking` are accepted. Effective mode and terminal code are in optional Agent diagnostics.
 - `exploration_mode`: Optional cross-document Wiki exploration policy. Fast
   execution resolves exploration to `off`; Thinking accepts the legacy field but
   does not enable Wiki or a separate exploration controller.

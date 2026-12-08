@@ -49,7 +49,7 @@ Fast 不进入此补读循环。
 2026-10-15 模式拆分：Fast 和 Thinking 分别由 `agent/chat/fast.py`、
 `agent/chat/thinking.py` 执行。Fast 原问题单次直接检索、程序固定调用工具、一次生成，
 不规划、不扩展、不生成修复、不追加标题或本轮 Memory 压缩；HTTP 也只尝试一次。
-`auto` 已兼容到 Thinking，不再根据复杂度切线。JSON/SSE 共用各自业务流程。
+`auto` 现在按请求复杂度在 Fast 和 Thinking 之间选择。JSON/SSE 共用同一路由和各自业务流程。
 2026-10-19 Thinking 收敛为首轮原问题+工具的统一预算 Agent 循环；Prompt 负责澄清/改写/策略。
 绑定后本地 MiniCheck 核验，不通过则在同一循环继续，预算耗尽不释放候选答案。
 完整当前契约见 [Fast / Thinking](../../agent/docs/chat_mode_contract.md)。

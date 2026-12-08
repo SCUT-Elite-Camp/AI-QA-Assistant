@@ -4,7 +4,6 @@ from data_persistence.retrieval_audit import observe_turn
 from agent.chat.result import OrchestrationResult
 from agent.evidence import CitationChecker, EvidenceGate
 from agent.memory.coordinator import MemoryCoordinator
-from agent.runtime.profile import ExecutionProfileResolver
 from agent.schemas.query_plan import QueryPlan, SourceIntent, SourceKind
 from agent.schemas.tool_execution import Evidence
 
@@ -50,8 +49,7 @@ class ThinkingPipeline:
             require_evidence=bool(sources), soul_content=request.soul_content)
         return OrchestrationResult(query_plan=plan, run_result=run_result,
             history=memory.history_for_model(), retrieval_mode=request.retrieval_mode, top_k=request.top_k,
-            context_artifact=memory.context_artifact,
-            execution_profile=ExecutionProfileResolver().resolve(request.weight_mode, exploration_mode=request.exploration_mode))
+            context_artifact=memory.context_artifact)
 
     def validate_citations(self, answer, citations, evidence):
         return self.citation_checker.validate(answer, citations, [Evidence.model_validate(item) for item in evidence])

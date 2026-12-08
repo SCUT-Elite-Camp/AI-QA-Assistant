@@ -21,16 +21,16 @@ It dispatches directly to the independent Fast or Thinking pipeline. JSON and
 SSE use the same business flow, with request-local events for streaming.
 
 ```text
-API -> Agent.chat() -> explicit mode dispatch
+API -> Agent.chat() -> explicit mode or Auto complexity selection
   fast -> FastPipeline -> original-query direct search / fixed file preparation
        -> one Fast generation -> deterministic citation and source checks
-  thinking / auto -> ThinkingPipeline -> query understanding / source policy
+  thinking -> ThinkingPipeline -> query understanding / source policy
        -> bounded AgentRunner -> model-selected tools -> Thinking answer
   -> response mapping / current source rechecks -> JSON or SSE
 ```
 
-Omitted mode defaults to Fast. Legacy `auto` aliases Thinking; question complexity
-and tool failures do not switch modes. Fast performs no query expansion, automatic
+Omitted mode defaults to Fast. Auto uses request complexity to select one
+pipeline at entry. Fast performs no query expansion, automatic
 search retry, model tool selection or answer repair. Its independent model client
 uses one provider attempt and no model fallback. Images join that same answer call;
 required image capability must be configured explicitly.

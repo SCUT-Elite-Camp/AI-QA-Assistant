@@ -24,7 +24,7 @@ and [verification limits](../docs/scaling/redis-multi-instance-implementation-20
 [ThinkingPipeline](agent/chat/thinking.py)，详见[模式契约](docs/chat_mode_contract.md)。
 Fast 用原问题直接检索、程序固定调用工具，再进行一次生成；不改写、不扩展、不修复，
 图片放入最终同一次模型请求。Thinking 负责规划、有界工具循环、证据整理和固定 Thinking
-模型生成。`auto` 兼容到 Thinking；两条链路不隐式互转，JSON/SSE 共用业务流程。
+模型生成。`auto` 在调用模型和检索前根据问题复杂度选择 Fast 或 Thinking。JSON/SSE 共用该选择和业务流程。
 
 - `MemoryCoordinator` 在请求边界解析 Web/BFF 显式提供的受信任记忆上下文。
 - Agent 不按 `session_id` 缓存、恢复或写回对话历史。

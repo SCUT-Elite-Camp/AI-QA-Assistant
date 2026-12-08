@@ -2,8 +2,18 @@
 
 Current implementation: 2026-10-19. Each mode owns its flow. Shared source
 selection, Memory, tools, bindings and permissions do not select a mode.
-Omission defaults to Fast; `auto` is a compatibility alias for Thinking.
-Neither mode implicitly creates Research or switches to the other mode.
+Omission defaults to Fast. Explicit Fast and Thinking keep their pipeline. Auto
+selects one pipeline before retrieval or generation using the request shape,
+enabled source types, trusted plan signals and question complexity. Focused facts
+and direct dialogue can use Fast. Multiple source types, comparisons, contextual
+follow-ups and uncertain knowledge questions use Thinking. Auto adds no provider
+request. Neither pipeline starts Research or retries in another mode.
+
+The optional Agent response and SSE `done.diagnostics` record `requested_mode`,
+`effective_mode`, `route_reason`, `stop_reason` and a bounded `error_code`.
+Use `trace_id` to correlate the server-side budget and LLM metrics. Provider
+usage is counted only when reported. Controlled benchmark instructions and
+results are in the [mode comparison](../../docs/testing/quality/adaptive-chat-routing-20261208.md).
 
 2026-11-23 local Docker regression: Thinking source projection now fits the actual
 JSON-serialized model request, including nested escaping. Recent search excerpts
@@ -45,6 +55,16 @@ the original question → one answer request → binding/citation/source checks 
   Pure dialogue without evidence can stream provider deltas.
 
 ## Thinking
+
+Two successful, distinct, same-scope enterprise lookups with no usable evidence
+or catalog/read progress produce a source-limited abstention. A bare arithmetic
+request with only enterprise sources enabled can abstain before model calls.
+Tool failures and permission failures do not count as empty lookups. A stalled
+repeat with citable evidence or the last available generation call can use a
+tool-free closing attempt. This attempt favors whole excerpts across distinct
+documents, reports unsupported parts, and passes the same binding and release
+gates. Rejected drafts are private, and the same budgets still apply.
+
 
 ```mermaid
 flowchart TD

@@ -1,7 +1,7 @@
 import logging
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from agent.chat.fast import FastPipeline
@@ -23,7 +23,7 @@ from agent.memory.coordinator import MemoryCoordinator
 from agent.memory.memory_observability import MemoryObservability
 from agent.chat.result import OrchestrationResult
 from agent.runtime import AgentRunResult, AgentRunner, StopReason
-from agent.runtime.profile import ExecutionMode, ExecutionProfile
+from agent.runtime.profile import ExecutionMode, ExecutionProfileResolver
 from agent.schemas.chat import ChatRequest, ChatResponse, InternalChatRequest, MemoryDecision
 from agent.schemas.common import StatusCode
 from agent.schemas.query_plan import QueryPlan
@@ -243,6 +243,18 @@ class Agent:
             execution = self._chat_internal(request, trace_id, query_plan=query_plan)
             response = execution.response
             response.evidence_provenance = guard.provenance()
+            if execution.orchestration is not None:
+                profile = execution.orchestration.execution_profile
+                run = execution.orchestration.run_result
+                if profile is not None and run is not None:
+                    response.diagnostics = {
+                        "requested_mode": profile.requested_mode, "effective_mode": profile.mode.value,
+                        "route_reason": profile.reason, "stop_reason": run.stop_reason.value,
+                        "error_code": run.error_code if run.error_code.startswith("thinking_")
+                        or run.error_code == "repeated_tool_call" else None,
+                    }
+                    logger.info("Chat execution trace_id=%s mode=%s route=%s stop=%s code=%s budget=%s",
+                                trace_id, profile.mode, profile.reason, run.stop_reason, run.error_code, run.budget)
             if response.status == StatusCode.SUCCESS and execution.orchestration is not None:
                 from agent.evidence.answer_annotations import answer_annotations
                 run_result = execution.orchestration.run_result
@@ -301,7 +313,9 @@ class Agent:
                 top_k=request.top_k,
             ))
 
-        if request.weight_mode in {None, "fast"}:
+        profile = ExecutionProfileResolver().resolve(request.weight_mode, exploration_mode=request.exploration_mode,
+                                                     request=request, query_plan=query_plan)
+        if profile.mode == ExecutionMode.FAST:
             turn = self.fast_pipeline.run(request, trace_id=trace_id, query_plan=query_plan)
             self.last_run_result = turn.result
             turn.result.llm_metrics = snapshot_llm_metrics()
@@ -310,7 +324,7 @@ class Agent:
                 run_result=self.last_run_result, history=turn.memory.history_for_model(),
                 retrieval_mode=request.retrieval_mode, top_k=request.top_k,
                 context_artifact=turn.memory.context_artifact,
-                execution_profile=ExecutionProfile("fast", ExecutionMode.FAST, "off", "explicit_fast"),
+                execution_profile=profile,
             )
             self.last_orchestration = orchestration
             self._log_result(response=turn.response, query=request.query,
@@ -342,6 +356,7 @@ class Agent:
                 error=str(exc),
             ))
 
+        orchestration = replace(orchestration, execution_profile=profile)
         self.last_orchestration = orchestration
         plan = orchestration.query_plan
         run_result = orchestration.run_result
@@ -623,7 +638,7 @@ class Agent:
             yield "answer-claims", [item.model_dump() for item in response.answer_claims]
         yield "done", {"trace_id": response.trace_id, "status": response.status,
                        "citations_count": len(response.citations), "chat_title": response.chat_title,
-                       "message": response.message,
+                       "message": response.message, "diagnostics": response.diagnostics,
                        "memory_decision": decision.model_dump() if decision is not None else None,
                        "evidence_provenance": response.evidence_provenance.model_dump()}
 

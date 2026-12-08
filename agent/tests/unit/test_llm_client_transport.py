@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -6,6 +7,7 @@ import pytest
 
 from agent.errors.exceptions import LLMError
 from agent.llm.llm_client import LLMClient
+from agent.llm.observability import clear_llm_metrics, snapshot_llm_metrics, start_llm_metrics
 
 # Capture before the shared autouse fixture replaces product streaming.
 PRODUCT_STREAM_CHAT = LLMClient.stream_chat
@@ -62,6 +64,35 @@ def test_structured_format_reaches_provider_in_one_request(monkeypatch, stream, 
         assert PRODUCT_CHAT(client, [{'role': 'user', 'content': 'JSON please'}], **kwargs)['content'] == content
     assert len(calls) == 1
     assert calls[0].get('response_format') == response_format
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_provider_usage_is_collected_without_exposing_a_stream_event(monkeypatch, stream):
+    usage = {'prompt_tokens': 12, 'completion_tokens': 4}
+    lines = ['data: ' + json.dumps({'choices': [{'delta': {'content': 'ok'}}]}),
+             'data: ' + json.dumps({'choices': [], 'usage': usage}), 'data: [DONE]']
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(kwargs['json'])
+        return SimpleNamespace(status_code=200, json=lambda: {
+            'choices': [{'message': {'content': 'ok'}}], 'usage': usage},
+            iter_lines=lambda **kwargs: iter(lines), close=lambda: None)
+
+    client = LLMClient(fallback_models=(), include_stream_usage=True)
+    monkeypatch.setattr(client._session, 'post', post)
+    messages = [{'role': 'user', 'content': 'Question'}]
+    token = start_llm_metrics()
+    try:
+        if stream:
+            assert list(PRODUCT_STREAM_CHAT(client, messages)) == [{'content': 'ok', 'reasoning_content': ''}]
+            assert calls[0]['stream_options'] == {'include_usage': True}
+        else:
+            assert PRODUCT_CHAT(client, messages) == {'content': 'ok'}
+        metrics = snapshot_llm_metrics()
+        assert (metrics['usage_report_count'], metrics['prompt_tokens'], metrics['completion_tokens']) == (1, 12, 4)
+    finally:
+        clear_llm_metrics(token)
 
 
 def test_fast_transport_does_not_retry_or_fall_back_after_failure(monkeypatch):

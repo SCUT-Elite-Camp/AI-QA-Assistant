@@ -19,16 +19,17 @@ export function classifyModelFailure(message: unknown): ChatModelFailure | undef
 
 /** Only server-issued terminal codes are mapped; source failures stay fail closed. */
 export class ChatAnswerFailure extends Error {
-  constructor(readonly code: 'quality_validation_failed' | 'retrieval_error' | 'tool_error' | 'agent_limit_reached' | 'unsupported' | 'answer_timeout') {
+  constructor(readonly code: 'quality_validation_failed' | 'retrieval_error' | 'tool_error' | 'agent_limit_reached' | 'unsupported' | 'answer_timeout',
+    readonly suggestWithoutKnowledgeBase = false) {
     super(code)
     this.name = 'ChatAnswerFailure'
   }
 }
 
-export function classifyAgentFailure(status: unknown): ChatAnswerFailure | ChatModelFailure | undefined {
+export function classifyAgentFailure(status: unknown, suggestWithoutKnowledgeBase = false): ChatAnswerFailure | ChatModelFailure | undefined {
   if (status === 'llm_error') return new ChatModelFailure('model_unavailable')
   if (status === 'quality_validation_failed' || status === 'retrieval_error' || status === 'tool_error'
-    || status === 'agent_limit_reached' || status === 'unsupported') return new ChatAnswerFailure(status)
+    || status === 'agent_limit_reached' || status === 'unsupported') return new ChatAnswerFailure(status, suggestWithoutKnowledgeBase)
 }
 
 const ANSWER_FAILURE_MESSAGES: Record<ChatAnswerFailure['code'], { en: string; zh: string }> = {
@@ -76,7 +77,10 @@ const MODEL_FAILURE_MESSAGES: Record<ChatModelFailure['code'], { en: string; zh:
 export function publicChatFailure(error: unknown, query?: string) {
   const lang = prefersChineseFailureMessage(query) ? 'zh' : 'en'
   if (error instanceof ChatAnswerFailure) {
-    return { status: error.code, message: ANSWER_FAILURE_MESSAGES[error.code][lang] }
+    const hint = error.code === 'quality_validation_failed' && error.suggestWithoutKnowledgeBase
+      ? (lang === 'zh' ? ' 如果是通用问题，可以关闭知识库检索后重试。' : ' For a general question, turn off Knowledge base retrieval and try again.')
+      : ''
+    return { status: error.code, message: ANSWER_FAILURE_MESSAGES[error.code][lang] + hint }
   }
   if (error instanceof ChatModelFailure) {
     return { status: error.code, message: MODEL_FAILURE_MESSAGES[error.code][lang] }

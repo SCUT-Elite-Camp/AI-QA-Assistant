@@ -86,14 +86,15 @@ class Verifier:
         return rows
 
 
-def run(*responses, verifier=None, executor=None, budget=None, **kwargs):
+def run(*responses, verifier=None, executor=None, budget=None, query='What is the release status?',
+        allowed_tools=NAMES, filters=None, **kwargs):
     model = Model(*responses)
     executor = executor or Executor()
     verifier = verifier or Verifier()
     runner = AgentRunner(model, Registry())
-    result = runner.run(QueryPlan(original_query='What is the release status?', standalone_query='unused rewrite',
-        filters={'doc_ids':['a','b']}), trace_id='thinking-test', tool_executor=executor,
-        evidence_gate=EvidenceGate(verifier), budget=budget, allowed_tools=NAMES, **kwargs)
+    result = runner.run(QueryPlan(original_query=query, standalone_query='unused rewrite',
+        filters={'doc_ids':['a','b']} if filters is None else filters), trace_id='thinking-test', tool_executor=executor,
+        evidence_gate=EvidenceGate(verifier), budget=budget, allowed_tools=allowed_tools, **kwargs)
     return result, model, executor, verifier
 
 
@@ -233,8 +234,64 @@ def test_permission_failure_during_retry_never_reaches_next_model():
     ((10,5,30000,1,10,60),'thinking_token_reservation_exceeded')])
 def test_all_limits_terminate_without_answer(budget_args,code):
     # A request clock starts when the case runs, not during suite collection.
-    result, _, _, _=run(tool(query='release'),tool(query='other'),budget=RunBudget(*budget_args))
+    empty = ToolExecutionResult(tool_call_id='call', tool_name='search_documents', success=True)
+    result, _, _, _=run(tool(query='release'),tool(query='other'),budget=RunBudget(*budget_args),
+                       executor=Executor([empty]))
     assert result.error_code==code and not result.answer
+
+
+def test_two_distinct_empty_enterprise_searches_abstain_without_an_extra_model_call():
+    empty = ToolExecutionResult(tool_call_id='call', tool_name='search_documents', success=True)
+    result, model, executor, _ = run(tool(query="release"), tool(query="shipping date"),
+        executor=Executor([empty, empty]), allowed_tools=("search_documents",))
+    assert result.stop_reason == StopReason.NO_RELEVANT_CONTEXT
+    assert result.error_code == "thinking_empty_retrieval"
+    assert len(model.calls) == len(executor.calls) == 2
+
+
+@pytest.mark.parametrize("narrowed", [{"doc_id": "a"}, {"doc_ids": []}])
+def test_empty_searches_require_full_scope_and_accept_a_null_document_filter(narrowed):
+    empty = ToolExecutionResult(tool_call_id='call', tool_name='search_documents', success=True)
+    result, model, executor, _ = run(tool(query="release", filters=narrowed),
+        tool(query="shipping", filters={"doc_ids": None}), tool(query="date"),
+        filters={}, executor=Executor([empty, empty, empty]), allowed_tools=("search_documents",))
+    assert result.error_code == "thinking_empty_retrieval"
+    assert len(model.calls) == len(executor.calls) == 3
+
+
+def test_failed_search_is_not_counted_as_an_empty_evidence_probe():
+    empty = ToolExecutionResult(tool_call_id='call', tool_name='search_documents', success=True)
+    failed = empty.model_copy(update={"success": False, "error_code": "retrieval_error"})
+    result, model, _, _ = run(tool(query="release"), tool(query="shipping"), tool(query="date"),
+        control_response("clarify", question="Which release?"),
+        executor=Executor([failed, empty, empty]), allowed_tools=("search_documents",))
+    assert result.stop_reason == StopReason.CLARIFICATION_REQUIRED
+    assert len(model.calls) == 4
+
+
+def test_standalone_arithmetic_with_enterprise_scope_abstains_before_model_and_tools():
+    result, model, executor, _ = run(query="What is 17 plus 25? Reply with the number only.",
+        allowed_tools=("search_documents",))
+    assert result.stop_reason == StopReason.NO_RELEVANT_CONTEXT
+    assert result.error_code == "thinking_arithmetic_outside_sources"
+    assert not model.calls and not executor.calls and not result.answer
+
+
+def test_final_call_is_reserved_for_grounded_delivery_after_two_document_reads():
+    first = ToolExecutionResult(tool_call_id='a', tool_name='search_documents', success=True,
+        evidence=[evidence('a')])
+    second = first.model_copy(update={"tool_call_id": "b", "evidence": [evidence('b', 'Rollout is scheduled.')]})
+    text = "The release is planned. Rollout is scheduled."
+    answer = json.dumps({"answer": text, "claims": [
+        {"text": "The release is planned.", "supports": [{"citation_id": 1, "quote": "The release is planned."}]},
+        {"text": "Rollout is scheduled.", "supports": [{"citation_id": 2, "quote": "Rollout is scheduled."}]},
+    ]})
+    result, model, _, _ = run(tool(query="release"), tool(query="rollout"), answer,
+        executor=Executor([first, second]), budget=RunBudget(3, 8, 30000, 150000, 10, 60),
+        verifier=Verifier("supported", "supported"))
+    assert result.stop_reason == StopReason.FINAL_ANSWER
+    assert model.calls[-1][1] is None
+    assert [item["doc_id"] for item in result.evidence] == ["a", "b"]
 
 
 def test_provider_errors_consume_one_call_and_do_not_spawn_fallback_generation():
