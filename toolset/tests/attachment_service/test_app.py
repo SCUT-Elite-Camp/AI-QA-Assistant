@@ -45,7 +45,9 @@ def test_private_api_has_no_independent_visual_model(service):
 
 
 def _wait_status(client: TestClient, attachment_id: str, expected: set[str]) -> dict:
-    for _ in range(100):
+    # A low-text page now really runs the OCR pass instead of being short
+    # circuited by a phantom table, so allow a slow CI runner more than 5s.
+    for _ in range(200):
         response = client.get(f"/v1/attachments/{attachment_id}", headers={"Authorization": "Bearer test-internal-secret"})
         if response.status_code == 404 and "deleted" in expected:
             return {"status": "deleted"}
@@ -54,7 +56,7 @@ def _wait_status(client: TestClient, attachment_id: str, expected: set[str]) -> 
             return payload
         if payload.get("status") == "failed":
             raise AssertionError(f"attachment failed: {payload.get('error_code')}")
-        time.sleep(0.05)
+        time.sleep(0.1)
     raise AssertionError(f"attachment did not reach {expected}")
 
 
