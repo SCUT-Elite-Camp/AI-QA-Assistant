@@ -558,6 +558,20 @@ class AttachmentStore:
         item["locator"] = json.loads(item["locator"] or "{}")
         return item
 
+    def ingestion_counts(self, attachment_id: str) -> dict[str, int]:
+        """Cheap read model for user-visible completion: indexed chunks and document sections."""
+        db = self.connection()
+        evidence = db.execute(
+            "SELECT COUNT(*) FROM evidence WHERE attachment_id=?", (attachment_id,),
+        ).fetchone()
+        sections = db.execute(
+            "SELECT COUNT(*) FROM document_sections WHERE attachment_id=?", (attachment_id,),
+        ).fetchone()
+        return {
+            "evidence_count": int(evidence[0]) if evidence else 0,
+            "section_count": int(sections[0]) if sections else 0,
+        }
+
     def list_evidence(self, attachment_ids: list[str]) -> list[dict[str, Any]]:
         if not attachment_ids:
             return []

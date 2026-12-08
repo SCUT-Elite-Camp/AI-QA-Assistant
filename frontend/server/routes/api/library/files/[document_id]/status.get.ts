@@ -12,5 +12,18 @@ export default defineHandler(async (event) => {
   if (!version) throw new HTTPError({ statusCode: 404, statusMessage: 'library_version_not_found' })
   const synced = await syncLibraryVersion(version, document)
   const refreshed = await useDrizzle().query.libraryDocuments.findFirst({ where: eq(tables.libraryDocuments.id, document.id) })
-  return { document_id: document.id, active_version_id: refreshed?.activeVersionId || null, version_id: version.id, version_number: version.versionNumber, status: synced.status, error_code: synced.errorCode }
+  const activeVersionId = refreshed?.activeVersionId || null
+  return {
+    document_id: document.id,
+    active_version_id: activeVersionId,
+    version_id: version.id,
+    version_number: version.versionNumber,
+    status: synced.status,
+    error_code: synced.errorCode,
+    evidence_count: synced.evidenceCount,
+    section_count: synced.sectionCount,
+    // Only the activated version is actually reachable from chat retrieval.
+    searchable: synced.status === 'READY' && activeVersionId === version.id,
+    indexed_at: synced.indexedAt,
+  }
 })

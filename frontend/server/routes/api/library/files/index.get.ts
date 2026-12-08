@@ -14,8 +14,21 @@ export default defineHandler(async (event) => {
     const versions = await db.select().from(tables.documentVersions)
       .where(eq(tables.documentVersions.documentId, document.id))
       .orderBy(desc(tables.documentVersions.createdAt))
-    const current = versions.find(item => item.id === document.activeVersionId) || versions[0]
-    return { ...document, status: current?.status || 'UPLOADED', error_code: current?.errorCode || '', latest_version_id: versions[0]?.id, versions }
+    // The row answers "what happened to the content I uploaded last", while
+    // searchability still depends on the activated version.
+    const latest = versions.find(item => item.versionNumber === document.latestVersionNumber) || versions[0]
+    const active = versions.find(item => item.id === document.activeVersionId)
+    return {
+      ...document,
+      status: latest?.status || 'UPLOADED',
+      error_code: latest?.errorCode || '',
+      evidence_count: latest?.evidenceCount || 0,
+      section_count: latest?.sectionCount || 0,
+      searchable: Boolean(active && active.status === 'READY' && active.id === latest?.id),
+      active_version_id: document.activeVersionId || null,
+      latest_version_id: latest?.id,
+      versions,
+    }
   }))
   return { files }
 })

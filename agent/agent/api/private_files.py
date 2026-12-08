@@ -432,6 +432,8 @@ def metadata(attachment_id: str) -> dict[str, Any]:
     if not record:
         raise HTTPException(404, "attachment not found")
     public = _public_record(record)
+    # Uploaders need to know what a finished ingestion actually produced.
+    public.update(STORE.ingestion_counts(attachment_id))
     public["previews"] = [
         {key: value for key, value in item.items() if key not in {"blob_path", "key_id"}}
         for item in STORE.list_derivatives(attachment_id)

@@ -21,7 +21,7 @@
 
 ## State and runtime
 
-- Web migration `0015_evidence_lineage.sql` adds lineage to chats/topics/memory snapshots/facts; message lineage lives in `parts`. Attachment Store/Web bind `chat_id`/`topic_id`. Attachment expiry is epoch seconds, not milliseconds.
+- Web migration `0015_evidence_lineage.sql` adds lineage to chats/topics/memory snapshots/facts; message lineage lives in `parts`. `0019_library_ingestion_counts.sql` stores uploader-visible chunk/section counts on `document_versions`. Attachment Store/Web bind `chat_id`/`topic_id`. Attachment expiry is epoch seconds, not milliseconds.
 - Run acceptance outside the checkout, with one shared `WEB_SQLITE_PATH`/`TURSO_DATABASE_URL`, `RESEARCH_DOCUMENTS_DIR`, `AI_QA_DATA_DIR`, `BM25_INDEX_PATH`, `TOPICS_DATA_DIR`, Research DB/checkpoint and attachment data paths.
 - Isolated Compose uses `AI_QA_ACCEPTANCE_VOLUME_ROOT`, ports 19539/9099 and distinct enterprise/private collections. Do not delete original volumes or swap original indexes. `LOCAL_EMBEDDING_MODEL_DIM` must match both actual embedding and collection schema.
 - Agent/Web share `AGENT_API_KEY` and `AGENT_INTERNAL_TOKEN`; private services share `ATTACHMENT_INTERNAL_SECRET`. `AI_QA_BUILD_DIR` can move build output off a full disk. Dev login/insecure cookies are loopback-only test settings, not production defaults.

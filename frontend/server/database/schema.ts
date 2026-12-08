@@ -77,6 +77,8 @@ export const documentVersions = sqliteTable('document_versions', {
   status: text('status', { enum: ['UPLOADED', 'PARSING', 'CHUNKING', 'EMBEDDING', 'INDEXING', 'READY', 'FAILED', 'REINDEXING'] }).notNull(),
   errorCode: text('error_code').notNull().default(''),
   errorMessage: text('error_message').notNull().default(''),
+  evidenceCount: integer('evidence_count').notNull().default(0),
+  sectionCount: integer('section_count').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull().$defaultFn(() => new Date()),
   indexedAt: integer('indexed_at', { mode: 'timestamp' })
