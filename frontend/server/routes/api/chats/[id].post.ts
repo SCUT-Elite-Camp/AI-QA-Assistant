@@ -112,6 +112,8 @@ export async function executeChatTurn(event: HTTPEvent) {
     }
   }
   let agentStatus: string | undefined
+  let agentTraceId: string | undefined
+  let agentErrorCode: string | undefined
   const startedAt = Date.now()
   let guardPhase = 'context'
   const stream = createUIMessageStream({
@@ -222,7 +224,12 @@ export async function executeChatTurn(event: HTTPEvent) {
                 writer.write({ type: 'data-answer-preview', transient: true, data: { messageId: assistantId, delta } } as any)
               }
             } else if (eventType === 'done') {
-              const failure = classifyAgentFailure(data.status)
+              if (typeof data.trace_id === 'string' && /^trace-[\w-]{1,80}$/.test(data.trace_id)) agentTraceId = data.trace_id
+              const diagnosticCode = data.diagnostics?.error_code
+              if (typeof diagnosticCode === 'string' && /^(thinking_[a-z_]{1,64}|repeated_tool_call)$/.test(diagnosticCode)) agentErrorCode = diagnosticCode
+              const mode = data.diagnostics?.effective_mode ?? chat.weightMode
+              const failure = classifyAgentFailure(data.status,
+                mode === 'fast' && knowledgeBaseRetrievalEnabled(metadata, last.parts))
               if (failure) throw failure
               provenance = evidenceProvenanceSchema.parse(data.evidence_provenance)
               agentStatus = data.status
@@ -267,7 +274,8 @@ export async function executeChatTurn(event: HTTPEvent) {
           // Do not expose model tokens/citations or create Memory side effects.
           const statusId = `no-context:${assistantId}`
           writer.write({ type: 'start', messageId: statusId })
-          writer.write({ type: 'data-answer-status', data: { status: 'no_relevant_context', persisted: false } } as any)
+          writer.write({ type: 'data-answer-status', data: { status: 'no_relevant_context', persisted: false,
+            trace_id: agentTraceId, error_code: agentErrorCode } } as any)
           writer.write({ type: 'text-start', id: statusId })
           writer.write({ type: 'text-delta', id: statusId, delta: publicNoRelevantContextMessage(query) })
           writer.write({ type: 'text-end', id: statusId })
@@ -325,7 +333,8 @@ export async function executeChatTurn(event: HTTPEvent) {
         if (liveReasoning) writer.write({ type: 'reasoning-end', id: assistantId })
         if (!responseStarted) writer.write({ type: 'start', messageId: assistantId })
         const failure = publicChatFailure(timedOut ? new ChatAnswerFailure('answer_timeout') : error, query)
-        writer.write({ type: 'data-answer-status', data: { status: failure.status, persisted: false } } as any)
+        writer.write({ type: 'data-answer-status', data: { status: failure.status, persisted: false,
+          trace_id: agentTraceId, error_code: agentErrorCode } } as any)
         writer.write({ type: 'text-start', id: 'access-error' })
         writer.write({ type: 'text-delta', id: 'access-error', delta: failure.message })
         writer.write({ type: 'text-end', id: 'access-error' })

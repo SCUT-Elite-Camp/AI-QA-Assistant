@@ -61,8 +61,8 @@ JSON and SSE share that pipeline in `agent/chat/fast.py`.
 Thinking starts with the original question and permitted native tools in one
 budgeted Agent loop. Clarification, rewriting and strategy live in the Prompt;
 no separate intent/preparation/route/completeness model runs. Every failed or
-successful model/tool attempt shares request limits. `auto` aliases Thinking.
-JSON and SSE use this same loop; no implicit switch to Fast occurs.
+successful model/tool attempt shares request limits. `auto` selects a pipeline
+before execution. JSON and SSE use the same [mode policy](chat_mode_contract.md).
 
 Thinking evidence expansion (2026-10-15): after TopK results the model can select
 `find_documents` for a document catalog, then `get_document(doc_ids=[...])` for
@@ -70,7 +70,7 @@ batch full-text reads. Empty/low-score results do not trigger a rule-based searc
 retry. MiniCheck runs after exact claim/source binding. Unconfirmed assertions return
 privately to the Agent, which may obtain evidence or regenerate within budget. Catalog metadata is never body evidence;
 current per-document access, version/hash checks and execution budgets still apply.
-`auto` is a compatibility alias for Thinking; omission still defaults to Fast.
+Omission defaults to Fast. Auto selects Fast for focused requests and Thinking for complex requests.
 Fast has one provider attempt, no model fallback/repair/title generation, and
 the BFF skips post-turn Memory compaction for Fast requests.
 
@@ -139,8 +139,8 @@ Unused references are pruned and valid markers renumbered with source identities
 preserved. Failures emit `done.status=quality_validation_failed` and empty text.
 Fast does not fetch extra table/section context to repair answers.
 When knowledge retrieval is disabled and no private attachment workflow is
-requested, models use the checked Memory view. Thinking/Auto still use the
-same bounded controller and tool-free final-answer phase. Fast uses its configured answer model; Thinking/Auto use the Thinking model.
+requested, models use the checked Memory view. Each request uses the
+configured answer model of its effective mode. Thinking uses the bounded controller and tool-free final phase.
 The default application container preserves those configured model choices.
 
 ## Local Deep Research

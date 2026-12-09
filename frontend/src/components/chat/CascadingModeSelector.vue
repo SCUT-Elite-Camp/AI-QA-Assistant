@@ -49,6 +49,12 @@ const defaultMode: ModeConfig = {
 const currentMode = computed(() => {
   return modes.find(m => m.id === props.modelValue) || defaultMode
 })
+const modeDescriptions: Record<ModeConfig['id'], string> = {
+  fast: 'One generation for straightforward questions',
+  thinking: 'More time for multi-step research and source comparison',
+  auto: 'Fast for straightforward questions, Thinking for complex ones'
+}
+const modeTitle = computed(() => `Current mode: ${currentMode.value.label}. ${modeDescriptions[currentMode.value.id]}. Click to toggle.`)
 
 function cycleNext() {
   const currentIndex = modes.findIndex(m => m.id === props.modelValue)
@@ -66,7 +72,7 @@ function cycleNext() {
     type="button"
     :disabled="props.disabled"
     :aria-label="`Mode: ${currentMode.label}`"
-    :title="`Current mode: ${currentMode.label} (Click to toggle)`"
+    :title="modeTitle"
     :class="[
       'group relative h-8.5 sm:h-9 rounded-full cursor-pointer flex items-center border shadow-2xs select-none active:scale-95 shrink-0 transition-all duration-300 ease-out overflow-hidden',
       'min-w-[34px] max-w-[34px] sm:min-w-[36px] sm:max-w-[36px] hover:max-w-[140px] justify-center hover:justify-start px-0 hover:px-3',
@@ -99,7 +105,7 @@ function cycleNext() {
     type="button"
     :disabled="props.disabled"
     :aria-label="`Mode: ${currentMode.label}`"
-    :title="`Current mode: ${currentMode.label} (Click to toggle)`"
+    :title="modeTitle"
     :class="[
       'h-9 px-3.5 sm:px-4 rounded-full text-sm font-medium tracking-normal transition-all duration-200 cursor-pointer flex items-center justify-center border shadow-2xs select-none overflow-hidden relative active:scale-95 shrink-0',
       'bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800/90 dark:hover:bg-zinc-700/80 border-zinc-200/90 dark:border-zinc-700/70 text-zinc-800 dark:text-zinc-100 hover:text-zinc-950 dark:hover:text-white',

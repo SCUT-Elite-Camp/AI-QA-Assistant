@@ -23,6 +23,7 @@
 | [MiniCheck 误判分析](quality/minicheck-error-analysis-20261015.md) | 当前选型、3 条误放行/3 条误拒、原文与 35 项英文输入诊断 |
 | [断言核验输入构造](quality/verification-context-20261019.md) | 第一步独立组件，126 对英文构造检查及明确的超长输入限制 |
 | [MiniCheck 实际核验](quality/minicheck-structured-verification-20261019.md) | 真实分类推断、114 对共同样本对照与 12 对未核验；效果和耗时限制 |
+| [自适应 Auto 与 Thinking 早停](quality/adaptive-chat-routing-20261208.md) | 冻结英文样例三模式对照，记录逐题覆盖、延迟、调用数与 token 估算 |
 | [Thinking 与单次生成](quality/thinking-single-generation-20261019.md) | 同模型 21 题真实尝试、9 题共同答案比较、格式/上下文失败及每日额度阻断 |
 | [Thinking 预算循环与 MiniCheck 接入](quality/thinking-agent-loop-20261019.md) | 统一 Agent 循环、核验失败续答、632 项回归；真实 MiniCheck 正反例，完整真实问答受 Groq 日额度限制 |
 | [临时模型 Thinking 实测](quality/thinking-temporary-model-20261020.md) | DeepSeek V4.1 Flash 复测旧 Fast 补年份题；3 次模型、1 次读文档、3 条 MiniCheck 通过及完整可观测调用记录 |

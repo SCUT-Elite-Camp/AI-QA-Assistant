@@ -67,12 +67,13 @@ def test_fast_enters_same_pipeline_once_with_real_source_guard(fixture, monkeypa
         events = list(agent.stream_chat(request))
         done = events[-1][1]
         assert done["status"] == "success"
+        assert done["diagnostics"]["effective_mode"] == "fast"
         assert done["evidence_provenance"]["complete"]
         assert [payload["content"] for name, payload in events if name == "token"] == ["Grounded answer [1]"]
     else:
         response = agent.chat(request)
         assert response.status == "success" and response.evidence_provenance.complete
-        assert response.diagnostics is None or isinstance(response.diagnostics, dict)
+        assert response.diagnostics["effective_mode"] == "fast"
     assert len(model.calls) == len(tool.calls) == 1
     assert tool.calls[0]["query"] == request.query
 
@@ -85,6 +86,21 @@ def test_fast_invalid_citation_never_releases_a_streamed_draft(fixture):
     assert events[-1][1]["status"] == "quality_validation_failed"
     assert not any(name == "token" for name, _ in events)
     assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("mode", ["thinking", "auto"])
+def test_knowledge_only_arithmetic_stream_ends_with_traceable_abstention(fixture, mode):
+    guard, _, documents, *_ = fixture
+    model, tool = CountingModel(), SourceTool(documents)
+    agent = Agent(llm=model, tools=[tool], permission_service=guard.permissions)
+    events = list(agent.stream_chat(ChatRequest(query="17 + 25", user_id="alice", weight_mode=mode)))
+    event, done = events[-1]
+    assert event == "done" and done["trace_id"].startswith("trace-")
+    assert done["status"] == "no_relevant_context"
+    assert done["diagnostics"]["effective_mode"] == "thinking"
+    assert done["diagnostics"]["error_code"] == "thinking_arithmetic_outside_sources"
+    assert not model.calls and not tool.calls
+    assert not any(name == "token" for name, _ in events)
 
 
 @pytest.mark.parametrize("mode", ["thinking", "auto"])
@@ -116,20 +132,22 @@ def test_fast_rechecks_source_version_after_its_only_generation(fixture):
 
 
 @pytest.mark.parametrize("mode", ["thinking", "auto"])
-def test_thinking_and_auto_never_enter_fast_even_for_a_simple_question(fixture, monkeypatch, mode):
+def test_auto_direct_and_explicit_thinking_dispatch_independently(fixture, mode):
     guard, *_ = fixture
     model = CountingModel("Hello")
     class DirectModel(CountingModel):
         def chat(self, messages, tools=None, **kwargs):
             self.calls.append(messages)
-            return control_response("answer") if len(self.calls) == 1 else {"content":"Hello"}
+            return control_response("answer") if tools else {"content":"Hello"}
+        def stream_chat(self, messages, tools=None, **kwargs):
+            yield self.chat(messages, tools, **kwargs)
     model = DirectModel()
     agent = Agent(llm=model, tools=[], permission_service=guard.permissions)
-    monkeypatch.setattr(agent.fast_pipeline, "run", lambda *args, **kwargs: pytest.fail("Entered Fast"))
     response = agent.chat(ChatRequest(query="Hello", user_id="alice", weight_mode=mode, is_first_message=False, knowledge_base_retrieval_enabled=False))
     assert response.status == "success" and response.answer == "Hello"
-    assert agent.last_orchestration.execution_profile.mode.value == "thinking"
-    assert len(model.calls) == 2
+    effective = "thinking" if mode == "thinking" else "fast"
+    assert response.diagnostics["effective_mode"] == effective
+    assert len(model.calls) == (2 if mode == "thinking" else 1)
 
 
 @pytest.mark.parametrize('stream',[False,True])

@@ -12,6 +12,11 @@ import {
 import { coreQuestionText, explicitLanguagePreference } from '../shared/utils/queryLanguage'
 
 describe('safe answer failures', () => {
+  it('offers the knowledge base toggle for a Fast grounding failure', () => {
+    const groundedFast = classifyAgentFailure('quality_validation_failed', true)
+    expect(publicChatFailure(groundedFast).message).toContain('turn off Knowledge base retrieval')
+    expect(publicChatFailure(classifyAgentFailure('quality_validation_failed')).message).not.toContain('turn off')
+  })
   it('reports claim binding failures without mislabeling them as access failures', () => {
     const failure = publicChatFailure(classifyAgentFailure('quality_validation_failed'))
     expect(failure.status).toBe('quality_validation_failed')

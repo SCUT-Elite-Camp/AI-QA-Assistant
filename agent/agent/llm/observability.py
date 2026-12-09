@@ -16,6 +16,7 @@ class LLMCallMetric:
 @dataclass
 class LLMCallMetrics:
     calls: list[LLMCallMetric] = field(default_factory=list)
+    usages: list[tuple[int, int]] = field(default_factory=list)
 
     def record(self, stage: str, elapsed_ms: float, success: bool) -> None:
         self.calls.append(LLMCallMetric(stage, round(elapsed_ms, 2), success))
@@ -37,6 +38,9 @@ class LLMCallMetrics:
             "failure_count": sum(not call.success for call in self.calls),
             "total_ms": round(sum(call.elapsed_ms for call in self.calls), 2),
             "by_stage": by_stage,
+            "usage_report_count": len(self.usages),
+            "prompt_tokens": sum(prompt for prompt, _ in self.usages) if self.usages else None,
+            "completion_tokens": sum(completion for _, completion in self.usages) if self.usages else None,
         }
 
 
@@ -57,6 +61,15 @@ def snapshot_llm_metrics() -> dict[str, Any]:
 
 def clear_llm_metrics(token: Token) -> None:
     _CURRENT_METRICS.reset(token)
+
+
+def record_token_usage(usage: object) -> None:
+    metrics = _CURRENT_METRICS.get()
+    if metrics is None or not isinstance(usage, dict):
+        return
+    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if type(prompt) is int and type(completion) is int and min(prompt, completion) >= 0:
+        metrics.usages.append((prompt, completion))
 
 
 class ObservedLLM(BaseLLM):

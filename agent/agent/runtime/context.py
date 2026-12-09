@@ -1,5 +1,6 @@
 """Project guarded source records into bounded, nonduplicated model views."""
 import json
+from collections import deque
 from dataclasses import dataclass, field
 from agent.config.settings import settings
 
@@ -50,7 +51,7 @@ class EvidencePool:
                 if item.get("doc_id"):
                     self.documents[item["doc_id"]] = item
 
-    def view(self, max_chars: int) -> tuple[str, list[dict]]:
+    def view(self, max_chars: int, *, excerpts_only: bool = False) -> tuple[str, list[dict]]:
         """Include whole documents once or whole excerpts; never truncate text.
 
         The complete pool/lineage stays server-side. A full read projection
@@ -70,22 +71,23 @@ class EvidencePool:
             return False
 
         # Bound navigation metadata too. Never truncate source prose to fit.
-        for action in self.actions[-8:]:
-            append("actions", action)
         excerpt_documents = set()
-        by_key = {evidence_key(item): item for item in self.evidence}
-        for key in self.preferred_excerpts:
-            item = by_key.get(key)
-            if item is None or key in represented:
-                continue
-            entry = {"citation_id": len(selected)+1, "doc_id": item["doc_id"],
-                     "chunk_id": item["chunk_id"], "title": item.get("title", ""),
-                     "source_type": item["source_type"], "content": item["content"]}
-            if append('excerpts', entry):
-                selected.append(item)
-                represented.add(key)
-                excerpt_documents.add(item['doc_id'])
-        order = list(dict.fromkeys([*self.preferred_documents, *self.documents]))
+        if not excerpts_only:
+            for action in self.actions[-8:]:
+                append("actions", action)
+            by_key = {evidence_key(item): item for item in self.evidence}
+            for key in self.preferred_excerpts:
+                item = by_key.get(key)
+                if item is None or key in represented:
+                    continue
+                entry = {"citation_id": len(selected)+1, "doc_id": item["doc_id"],
+                         "chunk_id": item["chunk_id"], "title": item.get("title", ""),
+                         "source_type": item["source_type"], "content": item["content"]}
+                if append('excerpts', entry):
+                    selected.append(item)
+                    represented.add(key)
+                    excerpt_documents.add(item['doc_id'])
+        order = () if excerpts_only else list(dict.fromkeys([*self.preferred_documents, *self.documents]))
         for doc_id in order:
             if doc_id in excerpt_documents or doc_id not in self.documents:
                 continue
@@ -113,7 +115,7 @@ class EvidencePool:
                 continue
             selected.extend(accepted)
             represented.update(evidence_key(item) for item in accepted)
-        for item in self.evidence:
+        for item in self._interleaved_evidence() if excerpts_only else self.evidence:
             if evidence_key(item) in represented:
                 continue
             entry = {"citation_id": len(selected)+1, "doc_id": item["doc_id"],
@@ -123,6 +125,20 @@ class EvidencePool:
             if not append("excerpts", entry):
                 continue
             selected.append(item)
-        for item in self.catalog.values():
-            append("catalog", item)
+        if not excerpts_only:
+            for item in self.catalog.values():
+                append("catalog", item)
         return json.dumps(payload, ensure_ascii=False), selected
+
+    def _interleaved_evidence(self):
+        """Offer each distinct source a slot before filling with more of one document."""
+        groups = {}
+        for item in self.evidence:
+            key = (item["source_type"], item["doc_id"])
+            groups.setdefault(key, deque()).append(item)
+        pending = deque(groups.values())
+        while pending:
+            group = pending.popleft()
+            yield group.popleft()
+            if group:
+                pending.append(group)

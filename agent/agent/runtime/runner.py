@@ -1,4 +1,4 @@
-"""One budgeted Agent loop; no preclassification or question-specific routes."""
+"""One budgeted Agent loop with evidence-aware stopping and delivery."""
 import json
 import logging
 from data_persistence.retrieval_audit import context as audit_context, binding as audit_binding
@@ -11,6 +11,7 @@ from agent.evidence.answer_grounding import GROUNDING_INSTRUCTION, parse_grounde
 from agent.errors.exceptions import LLMToolCallValidationError
 from agent.runtime.budget import BudgetExceeded, RunBudget
 from agent.runtime.context import EvidencePool
+from agent.runtime.profile import ARITHMETIC
 from agent.runtime.decisions import CONTROL_TOOLS, CONTROL_NAMES, parse_decision
 from agent.runtime.state import AgentRunResult, StopReason, ToolCallRecord
 from agent.service.access_guard import check_model_access
@@ -20,6 +21,9 @@ from agent.tools.executor import ToolExecutor
 from data_persistence.static_resources import resource
 from agent.prompt.language import localized_text, resolve_response_language, response_language_directive, system_language_instruction
 from agent.prompt.templates import DIRECT_ANSWER_INSTRUCTION
+
+
+_ENTERPRISE_TOOLS = {"search_documents", "find_documents", "get_document"}
 
 
 class AgentRunner:
@@ -41,6 +45,9 @@ class AgentRunner:
         result = AgentRunResult(stop_reason=StopReason.POLICY_LIMIT)
         pool, feedback, repeated = EvidencePool(), None, {}
         rejected = False
+        close_with_evidence = False
+        empty_probes = set()
+        probe_scope = self._search_scope(query_plan.filters)
         schemas = [tool for tool in self.registry.to_openai_schemas()
                    if tool["function"]["name"] in allowed_tools
                    and not tool["function"]["name"].startswith("wiki_")]
@@ -84,14 +91,29 @@ class AgentRunner:
                 raise ValueError("invalid_model_response")
             return response
 
+        def missing_attachments(selected):
+            files = {item.get("attachment_id") or item["doc_id"] for item in selected
+                     if item["source_type"] == "attachment"}
+            return sorted(set(required_attachments) - files)
+
+        def covers_requested_sources(selected):
+            present = {item["source_type"] for item in selected}
+            return ((not require_evidence or bool(selected)) and set(required_sources) <= present
+                    and not missing_attachments(selected))
+
         try:
+            if (require_evidence and not required_attachments
+                    and set(required_sources) <= {"knowledge"}
+                    and allowed <= _ENTERPRISE_TOOLS
+                    and allowed and ARITHMETIC.fullmatch(query_plan.original_query.strip())):
+                return finish(StopReason.NO_RELEVANT_CONTEXT, "thinking_arithmetic_outside_sources")
             while True:
                 budget.remaining_seconds()
                 # Leave framing, tools and feedback room in the same context allowance.
                 overhead = len(json.dumps({"messages": base, "tools": schemas, "feedback": feedback}, ensure_ascii=False))
-                view_chars = max(0, budget.max_context_chars - overhead - 1500)
+                view_limit = max(0, budget.max_context_chars - overhead - 1500)
                 while True:
-                    view, selected = pool.view(view_chars)
+                    view, selected = pool.view(view_limit)
                     messages = list(base)
                     if pool.actions:
                         messages.append({"role": "user", "content": "[TOOL_OBSERVATIONS]\n" + view})
@@ -102,54 +124,90 @@ class AgentRunner:
                     # Fit the actual request, preserving whole evidence excerpts.
                     size = len(json.dumps({"messages": messages, "tools": schemas or []}, ensure_ascii=False))
                     overflow = size - budget.max_context_chars
-                    if overflow <= 0 or view_chars == 0:
+                    if overflow <= 0 or view_limit == 0:
                         break
-                    view_chars = max(0, view_chars - overflow - 16)
-                try:
-                    response = call(messages, schemas or None)
-                except LLMToolCallValidationError:
-                    feedback = {"kind": "invalid_tool_protocol", "instruction": "Use only supplied native functions, including prepare_answer, ask_clarification or report_insufficient. Do not call JSON."}
-                    continue
-                calls = response.get("tool_calls") or []
-                if any((item.get("function") or {}).get("name") in CONTROL_NAMES for item in calls):
-                    try:
-                        decision = parse_decision(calls)
-                    except (ValueError, KeyError, TypeError):
-                        feedback = {"kind": "invalid_control_action", "instruction": "Select exactly one control function with valid arguments, without simultaneous source calls."}
-                        continue
-                elif calls:
-                    for index, tool_call in enumerate(calls):
-                        budget.tool()
-                        function = tool_call.get("function") or {}
-                        name, call_id = function.get("name", ""), tool_call.get("id") or f"{trace_id}-{budget.tool_calls}-{index}"
-                        if name not in allowed:
-                            return finish(StopReason.TOOL_ERROR, "tool_not_allowed")
-                        try:
-                            arguments = self._scope_arguments(name, parse_arguments(function.get("arguments", {})), query_plan.filters, mode, top_k)
-                        except (ValueError, TypeError) as exc:
-                            feedback = {"kind": "invalid_tool_arguments", "reason": str(exc)}
-                            continue
-                        key = json.dumps([name, arguments], sort_keys=True, ensure_ascii=False)
-                        repeated[key] = repeated.get(key, 0) + 1
-                        if repeated[key] > settings.MAX_REPEATED_TOOL_CALLS:
-                            return finish(StopReason.REPEATED_TOOL_CALL, "repeated_tool_call")
-                        if name.startswith("search_"):
-                            result.retrieval_attempts += 1
-                        value = executor.execute(tool_call_id=call_id, tool_name=name, arguments=arguments,
-                            trace_id=trace_id, retrieval_attempt=min(5, max(1, result.retrieval_attempts)),
-                            timeout_ms=max(1, int(budget.remaining_seconds()*1000)))
-                        budget.remaining_seconds()
-                        result.tool_calls.append(ToolCallRecord(iteration=result.iterations,
-                            tool_call_id=call_id, tool_name=name, arguments=arguments,
-                            success=value.success, error_code=value.error_code))
-                        pool.add(name, arguments, value)
-                    # Keep rejection feedback until a replacement passes. Tool errors
-                    # and real observations stay in the projected source state.
-                    continue
-
+                    view_limit = max(0, view_limit - overflow - 16)
+                closing = close_with_evidence or (not rejected and covers_requested_sources(selected)
+                    and (budget.model_calls + 1 >= budget.max_model_calls or budget.tool_calls >= budget.max_tool_calls))
+                if closing:
+                    view, selected = pool.view(view_limit, excerpts_only=True)
+                    if not covers_requested_sources(selected):
+                        if close_with_evidence:
+                            return finish(StopReason.POLICY_LIMIT, "thinking_incomplete_source_coverage")
+                        closing = False
+                if closing:
+                    decision = {"action": "answer"}
                 else:
-                    feedback = {"kind": "native_action_required", "instruction": "Call a supplied source function or one control function. Final prose belongs to the answer phase."}
-                    continue
+                    try:
+                        response = call(messages, schemas or None)
+                    except LLMToolCallValidationError:
+                        feedback = {"kind": "invalid_tool_protocol", "instruction": "Use only supplied native functions, including prepare_answer, ask_clarification or report_insufficient. Do not call JSON."}
+                        continue
+                    calls = response.get("tool_calls") or []
+                    if any((item.get("function") or {}).get("name") in CONTROL_NAMES for item in calls):
+                        try:
+                            decision = parse_decision(calls)
+                        except (ValueError, KeyError, TypeError):
+                            feedback = {"kind": "invalid_control_action", "instruction": "Select exactly one control function with valid arguments, without simultaneous source calls."}
+                            continue
+                    elif calls:
+                        repeated_call = False
+                        tool_budget_reached = False
+                        actions_before = len(pool.actions)
+                        for index, tool_call in enumerate(calls):
+                            function = tool_call.get("function") or {}
+                            name, call_id = function.get("name", ""), tool_call.get("id") or f"{trace_id}-{budget.tool_calls}-{index}"
+                            if name not in allowed:
+                                return finish(StopReason.TOOL_ERROR, "tool_not_allowed")
+                            try:
+                                arguments = self._scope_arguments(name, parse_arguments(function.get("arguments", {})), query_plan.filters, mode, top_k)
+                            except (ValueError, TypeError) as exc:
+                                feedback = {"kind": "invalid_tool_arguments", "reason": str(exc)}
+                                continue
+                            key = json.dumps([name, arguments], sort_keys=True, ensure_ascii=False)
+                            repeated[key] = repeated.get(key, 0) + 1
+                            if repeated[key] > settings.MAX_REPEATED_TOOL_CALLS:
+                                repeated_call = True
+                                continue
+                            if budget.tool_calls >= budget.max_tool_calls and pool.evidence:
+                                tool_budget_reached = True
+                                break
+                            budget.tool()
+                            if name.startswith("search_"):
+                                result.retrieval_attempts += 1
+                            value = executor.execute(tool_call_id=call_id, tool_name=name, arguments=arguments,
+                                trace_id=trace_id, retrieval_attempt=min(5, max(1, result.retrieval_attempts)),
+                                timeout_ms=max(1, int(budget.remaining_seconds()*1000)))
+                            budget.remaining_seconds()
+                            result.tool_calls.append(ToolCallRecord(iteration=result.iterations,
+                                tool_call_id=call_id, tool_name=name, arguments=arguments,
+                                success=value.success, error_code=value.error_code))
+                            pool.add(name, arguments, value)
+                            if (value.success and name == "search_documents" and probe_scope is not None
+                                    and self._search_scope(arguments.get("filters")) == probe_scope):
+                                probe = " ".join(str(arguments.get("query", "")).casefold().split())
+                                if probe:
+                                    empty_probes.add(probe)
+                        if (require_evidence and allowed <= _ENTERPRISE_TOOLS
+                                and len(empty_probes) >= 2 and not (pool.evidence or pool.catalog or pool.documents)
+                                and all(item["success"] for item in pool.actions)):
+                            return finish(StopReason.NO_RELEVANT_CONTEXT, "thinking_empty_retrieval")
+                        if tool_budget_reached or (repeated_call and len(pool.actions) == actions_before):
+                            if pool.evidence and not rejected:
+                                close_with_evidence = True
+                            elif repeated_call:
+                                return finish(StopReason.REPEATED_TOOL_CALL, "repeated_tool_call")
+                            else:
+                                raise BudgetExceeded("thinking_tool_call_budget_exceeded")
+                        elif repeated_call:
+                            feedback = {"kind": "repeated_tool_call", "instruction": "Use the current evidence or choose a materially different source action."}
+                        # Keep rejection feedback until a replacement passes. Tool errors
+                        # and real observations stay in the projected source state.
+                        continue
+
+                    else:
+                        feedback = {"kind": "native_action_required", "instruction": "Call a supplied source function or one control function. Final prose belongs to the answer phase."}
+                        continue
                 action = decision["action"]
                 if action == "clarify":
                     question = decision.get("question")
@@ -167,11 +225,17 @@ class AgentRunner:
                             en="The available sources do not support an answer.",
                         ),
                     )
-                present = {item["source_type"] for item in selected}
-                files = {item.get("attachment_id") or item["doc_id"] for item in selected if item["source_type"] == "attachment"}
-                if (require_evidence and not selected) or set(required_sources) - present or set(required_attachments) - files:
+                # A long full read can crowd out a second source. Keep the
+                # richer view unless whole excerpts give broader coverage.
+                if pool.documents and not closing:
+                    compact_view, compact = pool.view(view_limit, excerpts_only=True)
+                    distinct = {(item["source_type"], item["doc_id"]) for item in selected}
+                    compact_distinct = {(item["source_type"], item["doc_id"]) for item in compact}
+                    if distinct < compact_distinct and covers_requested_sources(compact):
+                        view, selected = compact_view, compact
+                if not covers_requested_sources(selected):
                     feedback = {"kind": "required_source_evidence_missing", "required": list(required_sources),
-                                "missing_attachment_ids": sorted(set(required_attachments) - files),
+                                "missing_attachment_ids": missing_attachments(selected),
                                 "instruction": "Use the available tools before answering, clarify, or abstain."}
                     continue
 
@@ -182,6 +246,9 @@ class AgentRunner:
                     system = resource('prompt.thinking.answer',ANSWER_INSTRUCTION) + ("\n" + GROUNDING_INSTRUCTION if selected else
                         "\nNo document sources are enabled. Answer without invented document citations.")
                 system += "\n\n" + system_language_instruction(query_plan.original_query)
+                if closing:
+                    system += "\nThis is the final attempt. Answer only supported parts and identify any requested parts with insufficient evidence."
+                    close_with_evidence = False
                 answer_messages = [{"role": "system", "content": system}, *(history or []),
                     {"role": "user", "content": "Original question:\n" + query_plan.original_query +
                      "\nCurrent source view (references define exact quote scopes):\n" + view +
@@ -253,6 +320,19 @@ class AgentRunner:
             # Never turn a failed provider/tool/verification into an unchecked answer.
             logging.getLogger("agent-layer").warning("Thinking execution failed trace_id=%s error_type=%s", trace_id, type(exc).__name__)
             return finish(StopReason.LLM_ERROR, type(exc).__name__)
+
+    @staticmethod
+    def _search_scope(filters):
+        scope = dict(filters or {})
+        doc_id = scope.pop("doc_id", None)
+        ids = scope.pop("doc_ids", doc_id)
+        if ids is None:
+            return scope, None
+        if isinstance(ids, str):
+            ids = (ids,)
+        if not isinstance(ids, (list, tuple)) or any(not isinstance(item, str) for item in ids):
+            return None
+        return scope, set(ids)
 
     @staticmethod
     def _scope_arguments(name, arguments, hard_filters, mode, top_k):

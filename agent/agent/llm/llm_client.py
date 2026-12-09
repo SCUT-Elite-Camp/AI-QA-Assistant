@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 from agent.config.settings import settings
 from agent.errors.exceptions import LLMError, LLMToolCallValidationError
 from agent.llm.base import BaseLLM
+from agent.llm.observability import record_token_usage
 from agent.llm.provider_options import apply_provider_options, is_groq, is_openrouter
 from data_persistence.admission import admitted_post
 
@@ -22,6 +23,7 @@ class LLMClient(BaseLLM):
         fallback_models: tuple[str, ...] | None = None,
         attempts_per_model: int = 2,
         retry_delay_seconds: float = 2.0,
+        include_stream_usage: bool = False,
     ) -> None:
         if attempts_per_model < 1:
             raise ValueError("attempts_per_model must be at least 1")
@@ -41,6 +43,7 @@ class LLMClient(BaseLLM):
         self.fallback_models = fallback_models
         self.attempts_per_model = attempts_per_model
         self.retry_delay_seconds = retry_delay_seconds
+        self.include_stream_usage = include_stream_usage
         self._session = requests.Session()
         proxy = os.getenv("LLM_HTTP_PROXY") or os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY")
         if proxy:
@@ -117,6 +120,8 @@ class LLMClient(BaseLLM):
                     )
                     if resp.status_code == 200:
                         data = resp.json()
+                        if isinstance(data, dict):
+                            record_token_usage(data.get("usage"))
                         try:
                             message = data["choices"][0]["message"]
                             return message
@@ -159,6 +164,8 @@ class LLMClient(BaseLLM):
             "max_tokens": max_tokens if max_tokens is not None else settings.LLM_MAX_TOKENS,
             "stream": True,
         }
+        if self.include_stream_usage:
+            payload["stream_options"] = {"include_usage": True}
         if tools:
             payload["tools"] = tools
         if kwargs.get("response_format") is not None:
@@ -226,6 +233,7 @@ class LLMClient(BaseLLM):
     def _stream_response(self, endpoint: str, payload: dict, headers: dict):
         answer_emitted = False
         resp = None
+        usage = None
         try:
             resp = admitted_post(self._session.post,
                 endpoint,
@@ -246,6 +254,8 @@ class LLMClient(BaseLLM):
                     break
                 try:
                     chunk = json.loads(data_str)
+                    if chunk.get("usage") is not None:
+                        usage = chunk["usage"]
                     choices = chunk.get("choices") or []
                     if choices:
                         delta = choices[0].get("delta") or {}
@@ -267,6 +277,7 @@ class LLMClient(BaseLLM):
             exc.answer_emitted = answer_emitted
             raise
         finally:
+            record_token_usage(usage)
             if resp is not None and callable(getattr(resp, 'close', None)):
                 resp.close()
 
