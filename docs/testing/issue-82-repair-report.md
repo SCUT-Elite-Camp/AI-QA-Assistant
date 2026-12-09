@@ -2,7 +2,131 @@
 
 **2026 年 12 月 7 日 · 本地实现完成，原始 180 词双文档题已通过真实模型端到端验收。** 百炼 kimi-k3.1-pro 生成了 179 词正式报告，独立审查通过，Web 成功取回报告和两条原文。企业来源、生产部署和多模型重复稳定性还有各自的验收项。GitHub Issue 在本次查阅时仍为 Open。 [Issue #82](https://github.com/SCUT-Elite-Camp/AI-QA-Assistant/issues/82) · [实际发布的本地报告](http://127.0.0.1:3122/research/research-e894b936fecd4f9ab1438574ae0178b6)
 
-## 1. 新旧架构对比
+## 1. 修复前后架构图对比
+
+**旧版已经用 LangGraph 编排主流程。新版保留 Planner、Dispatcher、Worker 和 LangGraph 主图，把每个研究方向也改为由独立的 LangGraph 子图实例执行。** 旧版的研究方向在协调器的 Python 循环里读取资料并交章稿。新版的研究方向并行交付有原文支持的发现，再由主图统一写报告。 [旧版运行时](https://github.com/SCUT-Elite-Camp/AI-QA-Assistant/blob/36921819cedc160a7c315b5e1353cbbcd8296720/agent/deep_research/team_runtime.py) · [新版运行时](../../agent/deep_research/execution.py)
+
+### 1.1 修复前 · LangGraph 主图 + 协调器内部的研究循环
+
+~~~mermaid
+flowchart TB
+    WEB["Web · 提交问题、查看和批准计划、读取报告"]
+    API["Agent API / Control Plane · 任务、审批和状态"]
+    PL["Planner · 根据问题及来源目录拟定计划"]
+    JOB[("任务存储 · 计划、批准状态和研究产物")]
+    WORKER["Worker · 运行后台任务"]
+    DISPATCH["Dispatcher · 扫描待规划、已批准和中断的任务"]
+    RT["ResearchRuntimeService · 单一路径进入旧运行时"]
+    TOOL["来源工具 · 搜索和读取获准文档"]
+
+    WEB <-->|"HTTP"| API
+    API <-->|"写入任务、计划和审批状态"| JOB
+    WORKER --> DISPATCH
+    JOB --> DISPATCH
+    DISPATCH -->|"待规划"| API
+    API <-->|"生成计划"| PL
+    DISPATCH -->|"已批准或需恢复"| RT
+
+    subgraph MAIN["旧 ResearchTeamRuntime · LangGraph 主图"]
+      D["准备"]
+      subgraph EXP["探索节点 · DiscoveryCoordinator"]
+        POOL["线程池 · 并行运行子任务"]
+        LOOP["各方向的 Python 循环 · 搜索、读取、写章"]
+        SUBMIT["故障 · 平铺章稿未被识别，或证据绑定失败"]
+        POOL --> LOOP --> SUBMIT
+      end
+      C["故障 · 汇总已有章稿，可能无合格章稿或缺章"]
+      R["独立审查 · 回包或耗时问题"]
+      PATCH["局部修订"]
+      PUB["最终检查与发布"]
+      D --> POOL
+      SUBMIT -->|"合格章稿"| C --> R
+      R -->|"需修改"| PATCH --> R
+      R -->|"通过"| PUB
+    end
+    RT --> D
+    LOOP <-->|"故障 · 定位格式失配"| TOOL
+    PUB --> JOB
+    classDef fault fill:#ffe4e6,stroke:#be123c,color:#4c0519
+    class SUBMIT,C,R fault
+~~~
+
+- **Planner 在研究开始前工作。** 它生成计划和研究方向，Control Plane 保存计划并等待审批。Planner 完成只代表任务有了可执行的计划。
+- **Worker 负责运行，Dispatcher 决定运行哪条任务。** 待规划任务转给 Control Plane 和 Planner，已批准或中断的任务进入研究运行时。实测中，这层调度已经能正常把任务送到研究阶段。
+- **LangGraph 主图已控制研究阶段的顺序。** 旧探索节点把研究交给 DiscoveryCoordinator，由线程池执行各方向的 Python 循环。子任务读取资料后必须自己写章、标记声明和引用，再交给协调员。Issue #82 的主要故障发生在这次交接，合格章稿不足就会阻断下游汇总。 [旧版应用装配](https://github.com/SCUT-Elite-Camp/AI-QA-Assistant/blob/36921819cedc160a7c315b5e1353cbbcd8296720/agent/deep_research/execution.py) · [旧版协调器](https://github.com/SCUT-Elite-Camp/AI-QA-Assistant/blob/36921819cedc160a7c315b5e1353cbbcd8296720/agent/deep_research/discovery.py)
+
+### 1.2 修复后 · LangGraph 主图 + 并行的研究方向子图
+
+~~~mermaid
+flowchart TB
+    WEB["Web · 提交、审批、查看进度和报告"]
+    API["Agent API / Control Plane · 任务和审批"]
+    PL["Planner · 生成研究方向与计划"]
+    WORKER["Worker · 运行后台任务"]
+    DISPATCH["Dispatcher · 挑选规划、执行或恢复任务"]
+    RT["ResearchRuntimeService · 按任务版本选择 v3 或旧运行时"]
+    TOOL["共享来源工具 · 授权搜索、原文和版本复核"]
+    MODEL["模型客户端 · 角色调用、提供方参数及用量"]
+    JOB[("持久化 · 任务、计划、来源清单、检查点")]
+    FIND[("持久化 · 各方向发现、原文和缺口")]
+    REPORT[("持久化 · 草稿、审查、已发布报告")]
+
+    WEB <--> API
+    API <--> PL
+    API <--> JOB
+    WORKER --> DISPATCH
+    JOB --> DISPATCH
+    DISPATCH -->|"待规划"| API
+    DISPATCH -->|"获批执行或恢复"| RT
+
+    subgraph MAIN["新版 ResearchTeamRuntime · LangGraph 主图"]
+      PREP["准备并校验已批准计划"]
+      EXP["探索节点 · DiscoveryDraftCoordinator"]
+      WRITE["编辑 · 汇合发现，统一写作和装配"]
+      REVIEW["审查 · 声明批审，再查全文"]
+      FIX["修订 · 局部改文或重绑引文"]
+      RELEASE["最终检查与事务发布"]
+      PREP --> EXP
+      WRITE --> REVIEW
+      REVIEW -->|"有需修改的内容"| FIX --> REVIEW
+      REVIEW -->|"同稿通过"| RELEASE
+    end
+    subgraph CHILD["探索节点内部 · 并行运行研究方向子图"]
+      A["方向 A · 独立 LangGraph 子图实例"]
+      B["方向 B · 独立 LangGraph 子图实例"]
+    end
+    RT --> PREP
+    EXP --> A
+    EXP --> B
+    A --> FIND
+    B --> FIND
+    A <-.-> TOOL
+    B <-.-> TOOL
+    FIND --> WRITE
+    PREP -.-> JOB
+    REVIEW <-.-> REPORT
+    RELEASE --> REPORT --> API
+    RELEASE -.-> TOOL
+    PL -.-> MODEL
+    A -.-> MODEL
+    B -.-> MODEL
+    WRITE -.-> MODEL
+    REVIEW -.-> MODEL
+    FIX -.-> MODEL
+~~~
+
+| 模块 | 修复前 | 修复后 |
+| --- | --- | --- |
+| **Planner（计划器）** | 根据问题和来源目录给出子任务 | 仍在主图执行前生成计划。它安排研究方向，审批后才开始读取原文 |
+| **Dispatcher（任务分派器）与 Worker（后台执行进程）** | 找到待处理任务，由 Worker 驱动执行或恢复 | 职责延续。运行服务按任务保存的版本选择旧流程或 v3，恢复时仍走该任务的版本 |
+| **LangGraph 主图** | 管理准备、探索、汇总、审查、修订及发布顺序 | 继续管理阶段和恢复点。探索产物从章稿改为发现，写作在汇合后统一进行 |
+| **研究方向** | 在探索节点内由线程池调用 Python 研究循环，各方向自行写章 | 线程池仍负责并行。每个方向在各自的 LangGraph 子图实例中运行，交付发现、原文及缺口。当前子图内部是一个研究节点，节点内仍用 Python 驱动搜索、读取和交卷 |
+| **编辑与审核** | 汇合子任务章稿、补写，再审查 | 编辑用各方向的发现统一写作，审查作声明校对和全文检查。局部修订完成后重新送审 |
+| **共享工具与存储** | 提供来源搜索、读取、任务数据和主图检查点 | 继续复用相同的服务边界。已验收的发现、草稿及审查结果可持久保存，恢复优先使用已完成的内容 |
+
+举例来说，Aurora 与 Birch 的 180 词对照题，**Planner** 先给出研究方向，**Dispatcher 和 Worker** 在审批后启动主图，**探索子图** 分头读两篇资料并汇合发现。**编辑**把关键条件写进同一份报告，**审查**核对 7 条声明和整篇报告，**发布检查**确认当前报告可以放行。实际报告为 179 词，两篇原文均可打开。 [Planner](../../agent/deep_research/planner.py) · [Dispatcher](../../agent/deep_research/dispatcher.py) · [独立 Worker](../../agent/cluster_worker.py) · [新版探索子图和编辑](../../agent/deep_research/discovery_v3.py) · [主图](../../agent/deep_research/team_runtime.py) · [本地报告](http://127.0.0.1:3122/research/research-e894b936fecd4f9ab1438574ae0178b6)
+
+## 2. 新旧架构与功能对比
 
 | 对比项 | Issue #82 原架构 | 当前 Discovery v3 | 实际变化 |
 | --- | --- | --- | --- |
@@ -16,7 +140,7 @@
 
 **参考 GPT Researcher 的部分**是多任务 LangGraph 示例中的并行子图、主图汇合以及审查、修订、复审循环。GPT Researcher 示例以章稿汇合。本项目的子图以证据绑定的发现汇合，用户先审批范围，发布应用本项目的证据与权限规则。 [GPT Researcher 编辑器与子图](https://github.com/assafelovic/gpt-researcher/blob/master/multi_agents/agents/editor.py) · [设计计划](research-protocol-redesign-plan.md)
 
-## 2. 原来到底出了什么问题
+## 3. 原来到底出了什么问题
 
 Issue 描述的直接故障是，模型返回了平铺的章节，程序只在动作是 finish 时提取 chapter。目录、计划、审批和部分读取已成功，错误集中在**交卷入口**，没有有效章节时，汇总以 research_no_supported_chapters 终止。Issue 记录的全库测试为 0/5 个子任务交卷，40 次决策中 32 次缺外层。单文档为 0/1，8 次中 6 次缺外层。 [Issue #82 原始记录](https://github.com/SCUT-Elite-Camp/AI-QA-Assistant/issues/82)
 
@@ -29,52 +153,6 @@ Issue 描述的直接故障是，模型返回了平铺的章节，程序只在�
 | P5 审查交付和时间 | 后续迭代遇到缺字段、数组形状、引文与审查目标不匹配。曾有 26 条声明的草稿，串行发起 25 次审查调用后触发任务期限 | 没有有效的独立审查结果就不能发布。回包校验和总耗时都需要处理 |
 
 P1–P4 的证据来自 Issue 初始记录及真实回放。P5 是后续推进到更深节点发现的缺口。另有百炼免费额度耗尽、共享窗口耗尽和代理无响应等运行失败，需要同代码故障分别记录。 [旧架构根因回放](issue-82-research-root-cause.md) · [阶段四历次验收](research-protocol-stage4-acceptance.md)
-
-## 3. 架构图对比
-
-### 3.1 修复前
-
-红色节点标记已观察到的故障位置。旧链路已有权限检查和独立审核，交卷失败会使报告无法抵达这些发布节点。
-
-~~~mermaid
-flowchart LR
-    W["Web 登录 · 计划审批"] --> G["Agent 主图分派"]
-    G --> R["研究子任务"]
-    R --> L["P1 原文工具 · 定位格式失配"]
-    L --> S[("来源与证据存储")]
-    R --> H["P2 动作入口 · 平铺章节被跳过"]
-    H --> B["P3 绑定 Markdown 章节 · 锚点或证据失配"]
-    S --> B
-    B --> C["P4 协调汇总 · 错章或缺章"]
-    C --> A["P5 独立审核 · 格式失败或耗时"]
-    A -->|通过| P["来源复核与发布"]
-    A -->|发现问题| X["修订"] --> A
-    classDef fault fill:#ffe4e6,stroke:#be123c,color:#4c0519
-    class L,H,B,C,A fault
-~~~
-
-### 3.2 修复后
-
-圆柱表示持久化数据。模型调用由编排层选择角色。权限、证据绑定、状态转换和发布由程序控制。
-
-~~~mermaid
-flowchart LR
-    W["Web 会话 · 计划审批 · 进度与报告"] <--> G["Agent 主图 · 目标契约与预算"]
-    G --> E["并行研究方向 · 搜索或读取"]
-    E <--> L["授权来源 · 原文范围和版本检查"]
-    E --> F[("已验证发现 · 精确引文 · 缺口")]
-    F --> B["编辑 · 指定章节或一次短稿"]
-    B --> D[("冻结草稿 · 版本与哈希")]
-    D --> A["声明审查 · 全文审查"]
-    A -->|定位到的质量问题| R["局部改文或替换引文"]
-    R --> D
-    A -->|同稿通过| P["复查来源与授权 · 事务发布"]
-    P --> Q[("已发布报告与引用")]
-    Q --> W
-    G <--> J[("任务、检查点、交付记录、用量账本")]
-    G -->|预算或时间不足| Z["有据部分报告或未完成进度"]
-    Z --> W
-~~~
 
 ## 4. 状态机对比
 

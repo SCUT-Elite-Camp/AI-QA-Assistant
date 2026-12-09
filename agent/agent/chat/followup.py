@@ -35,26 +35,32 @@ def _anchors(text: str) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(documents)), list(dict.fromkeys(names))
 
 
-def resolve_followup_query(query: str, memory: MemoryView) -> str:
+def resolve_followup(query: str, memory: MemoryView) -> tuple[str, str | None]:
     """Use only a clear anchor from the immediately preceding user turn."""
     if len(query) > 500 or not (_DOCUMENT.search(query) or _ENTITY.search(query)):
-        return query
+        return query, None
     if any(_anchors(query)) or re.search(
         r"\b(?:instead|switch to|different document|another document)\b|(?:换成|换一篇|另一篇)",
         query,
         re.I,
     ):
-        return query
+        return query, None
 
     previous = next((message.content for message in reversed(memory.history) if message.role == "user"), "")
     documents, names = _anchors(previous)
     if _DOCUMENT.search(query) and len(documents) != 1:
-        return query
+        return query, None
     if _ENTITY.search(query) and len(names) != 1:
-        return query
+        return query, None
     resolved = query
+    document = None
     if documents and _DOCUMENT.search(query):
-        resolved = _DOCUMENT.sub(lambda _: documents[0], resolved)
+        document = documents[0]
+        resolved = _DOCUMENT.sub(lambda _: document, resolved)
     if names and _ENTITY.search(query):
         resolved = _ENTITY.sub(lambda _: names[0], resolved)
-    return resolved
+    return resolved, document
+
+
+def resolve_followup_query(query: str, memory: MemoryView) -> str:
+    return resolve_followup(query, memory)[0]

@@ -36,6 +36,31 @@ class AccessGuard:
     def allowed_documents(self, doc_ids: list[str] | None = None) -> list[str]:
         return self.permissions.get_accessible_doc_ids_strict(self.user_id, doc_ids=doc_ids)
 
+    def resolve_followup_document(self, title: str, filters: dict[str, Any]) -> str | None:
+        from toolset.tool_layer.document_matching import compact_title
+
+        title_key = compact_title(title)
+        if not title_key:
+            return None
+        candidates = filters.get("doc_ids", filters.get("doc_id"))
+        if isinstance(candidates, str):
+            candidates = [candidates]
+        provider = self.permissions.source_provider
+        matches = set()
+        legacy = {}
+        for doc_id in dict.fromkeys(self.allowed_documents(candidates)):
+            document = provider._load(doc_id)
+            if not document:
+                continue
+            indexed_title = str(document.get("title") or "")
+            if compact_title(indexed_title) == title_key:
+                matches.add(doc_id)
+            elif not indexed_title or indexed_title.isdigit():
+                legacy[doc_id] = document
+        if legacy and len(matches) < 2:
+            matches.update(provider.match_legacy_confluence_title(title, legacy))
+        return next(iter(matches)) if len(matches) == 1 else None
+
     def sanitize_request(self):
         # Validate the enabled actor even for direct answers without retrieval.
         self.allowed_documents([])

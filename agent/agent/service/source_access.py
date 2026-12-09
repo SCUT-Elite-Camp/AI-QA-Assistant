@@ -82,6 +82,42 @@ class SourceAccessProvider:
 
         return [str(item["doc_id"]) for item in DocumentRepository(self.documents_dir).list() if item.get("doc_id")]
 
+    def match_legacy_confluence_title(self, title: str, documents: dict[str, dict]) -> set[str]:
+        """Resolve numeric catalogue titles within an already authorized set."""
+        if self.mode != "native" or not self.email or not self.token:
+            return set()
+        from toolset.tool_layer.document_matching import compact_title
+
+        configured = urlparse(self.base_url)
+        if configured.scheme != "https" or not configured.hostname or configured.username or configured.password:
+            return set()
+        pages = {}
+        for doc_id, document in documents.items():
+            parsed = urlparse(str(document.get("source_url") or document.get("address") or ""))
+            page = re.search(r"/pages/(\d+)(?:/|$)", parsed.path)
+            page_id = page[1] if page and parsed.scheme == "https" and parsed.netloc == configured.netloc else None
+            if page_id and str(document.get("title") or page_id) == page_id:
+                pages.setdefault(page_id, set()).add(doc_id)
+        if not pages:
+            return set()
+        try:
+            response = self.transport.get(
+                f"https://{configured.netloc}/wiki/rest/api/content/search",
+                auth=(self.email, self.token), headers={"Accept": "application/json"},
+                params={"cql": f"type = page AND title = {json.dumps(title, ensure_ascii=False)}", "limit": 100},
+                timeout=(3, 5), allow_redirects=False,
+            )
+            if response.status_code != 200:
+                return set()
+            body = response.json()
+            if body.get("_links", {}).get("next"):
+                return set()
+            return {doc_id for row in body.get("results", [])
+                    if compact_title(str(row.get("title") or "")) == compact_title(title)
+                    for doc_id in pages.get(str(row.get("id")), ())}
+        except (requests.RequestException, ValueError, TypeError, AttributeError):
+            return set()
+
     def _load(self, doc_id: str) -> dict | None:
         if self.document_loader is not None:
             return self.document_loader(doc_id)

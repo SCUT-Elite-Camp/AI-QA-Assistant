@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import Any
 
 from agent.config.settings import settings
-from agent.chat.followup import resolve_followup_query
+from agent.chat.followup import resolve_followup
 from agent.chat.sources import selected_sources
 from agent.evidence.citation import CitationChecker, normalize_citation_markers
 from agent.evidence.answer_grounding import GROUNDING_INSTRUCTION, parse_grounded_answer, validate_grounded_answer
@@ -18,7 +18,7 @@ from agent.runtime.state import AgentRunResult, StopReason, ToolCallRecord
 from agent.schemas.chat import ChatRequest, ChatResponse, Citation
 from agent.schemas.common import StatusCode
 from agent.schemas.query_plan import QueryPlan, SourceIntent, SourceKind
-from agent.service.access_guard import check_model_access
+from agent.service.access_guard import CURRENT_ACCESS_GUARD, check_model_access
 from agent.service.permission_service import PermissionResolutionError
 from agent.streaming.live import CURRENT_STREAM_SINK, emit_model_event
 from agent.tools.executor import ToolExecutor
@@ -84,9 +84,16 @@ class FastPipeline:
                 return finish(StatusCode.INVALID_QUERY, message="查询计划与当前请求不一致。", code="conflicting_query_constraints")
             plan.filters = {**query_plan.filters, **plan.filters}
 
+        enterprise_filters = dict(plan.filters)
         if sources:
             started = perf_counter()
-            plan.standalone_query = resolve_followup_query(request.query, memory)
+            plan.standalone_query, document_title = resolve_followup(request.query, memory)
+            guard = CURRENT_ACCESS_GUARD.get()
+            if document_title and SourceKind.ENTERPRISE_KB in sources and guard is not None:
+                doc_id = guard.resolve_followup_document(document_title, enterprise_filters)
+                if doc_id is not None:
+                    enterprise_filters.pop("doc_id", None)
+                    enterprise_filters["doc_ids"] = [doc_id]
             outcome = "resolved" if plan.standalone_query != request.query else (
                 "original" if memory.has_prior_messages else "no_history"
             )
@@ -101,7 +108,7 @@ class FastPipeline:
         operations = {
             SourceKind.ENTERPRISE_KB: ("search_documents", {
                 "query": retrieval_query, "top_k": retrieval_k,
-                "mode": request.retrieval_mode, "filters": dict(plan.filters),
+                "mode": request.retrieval_mode, "filters": enterprise_filters,
             }),
             SourceKind.PERSONAL_LIBRARY: ("search_library", {
                 "query": retrieval_query, "top_k": retrieval_k, "mode": request.retrieval_mode,

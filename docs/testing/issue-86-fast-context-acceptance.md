@@ -167,3 +167,30 @@ flowchart TD
 复现时按 [隔离运行手册](../access-evidence/access-evidence-runbook.md) 启动 Web 和 Agent，两端开启 `PERSISTENT_MEMORY_ENABLED=true` 并指向同一已迁移的隔离数据库。使用已授权的资料和已配置的模型。先跑首问，再在同会话提交含指代的追问，对照补全查询、重排前后候选、已保存引用和原文事实。
 
 原始证据集中在 [冒烟日志](../../.tmp/issue86-smoke)、[真实测试](../../.tmp/issue86-live-v2/results.json)、[原题重排诊断](../../.tmp/issue86-rank-trace/agent.log)、[三组正例](../../.tmp/issue86-extra-confirm/results.json)及[独立复跑](../../.tmp/issue86-extra-two-turn/short-first-results.json)。环境重试和失败记录保留在各运行目录。
+
+## 7. 整合 tao-optimization 后的原题排名复测
+
+对照组为 feature/agent-repair 的 7860b89。实验组在隔离副本中将其与 tao-optimization 的 655c28e 合并。两个版本用同一条 Fast 补全查询、同一个历史范围快照（66 份文档）、同一 Milvus 与 BM25 索引和本地 MiniLM 重排模型。调用 Fast 使用的直检入口，在固定的 20 条候选上记录完整名次，再按产品配置取前五。
+
+| 版本 | 目标片段召回名次 | 重排后完整名次 | 最终前五 |
+| --- | --- | --- | --- |
+| 旧检索 + #86 | 第 5，原文已加载 | 第 8 | 未入选 |
+| 新检索 + #86 | 第 5，原文已加载 | 第 8 | 未入选 |
+
+新版融合改动未解决该原题，目标仍进入候选但排在输出范围之外。集成副本的 Fast、SearchTool 和 BM25 定向测试为 54 项通过，另有 27 个通过的子测试。排名复测只在本机执行，不调用答案模型。历史范围用来复现候选，未作为当前权限授权结论。自动审批拦截了向当前外部模型发送企业原文的端到端测试。隔离 Web 构建另遇到 Nitro 解析 Node 内置 https 失败，本轮没有新的最终答案或引用验收结果。 [旧版排名](../../.tmp/issue86-tao-retest/rank-baseline-direct.json) · [集成版排名](../../.tmp/issue86-tao-retest/rank-integrated-direct.json) · [回归日志](../../.tmp/issue86-tao-retest/targeted-tests.log) · [构建日志](../../.tmp/issue86-tao-retest/build.log)
+
+同配置换成 CitationChecker 引用编号起始值追问，两版都正确补全功能和文档名。从 20 条候选重排后，两版均将目标原文保留在第 1。这个用例验证重排可执行并保留正确证据，原始 Multi-Query Fusion 用例仍为召回第 5、重排第 8。本轮未调用答案模型。 [旧版对照](../../.tmp/issue86-tao-retest/rank-citation-baseline.json) · [集成版对照](../../.tmp/issue86-tao-retest/rank-citation-integrated.json)
+
+原题进一步对照保持查询、索引与重排模型相同，仅把诊断范围由历史 66 篇收窄到指定文档。广范围下，前五全部来自其他文档，目标得分约 −8.49，低于第五名的 −7.48。目标输入 644 token，重排器截到 512，但保留了 Multi-Query Fusion 词组，不能据此归因于截断。限定到目标文档后，同一片段得分仍为 −8.49，排第 1 并进入最终证据。此结果验证范围是可控的影响因素，未实施产品侧文档过滤，也未执行回答生成。 [局部诊断](../../.tmp/issue86-tao-retest/rank-cause.json)
+
+## 8. 明确文档指代进入 Fast 检索范围
+
+Fast 在补全查询时保留明确指代的标题。企业检索根据当前权限和原来的文档过滤条件求交集，只在标题能唯一匹配时加入文档 ID。工具入口仍重新授权。标题未知、同名文档歧义或主动换题时，沿用原检索范围。此次改动不涉及重排模型和前五规则。
+
+原题旧索引的标题字段存了页号 20283393。原生 Confluence 模式增加同站点精确标题查询，把返回页号限定到已经获准的旧索引候选。此查询只用于标题对应关系，不用连接器权限替代用户权限。共享快照模式用本地可用标题，不依赖 Confluence 查询。 [Confluence CQL 文档](https://developer.atlassian.com/cloud/confluence/advanced-searching-using-cql/) · [原生标题查找](../../agent/agent/service/source_access.py) · [Fast 查询范围](../../agent/agent/chat/fast.py)
+
+61 项 Fast 和来源权限定向回归通过。原题在合并 tao-optimization 的本地复测中，用原测试账号的当前权限及真实 Confluence 标题将范围自动限定到目标文档，随后本机 Milvus 与 MiniLM 将正确原文排到第 1 并返回为候选。没有向外部答案模型发送企业正文，最终带引用回答未复测。 [回归](../../.tmp/issue86-tao-retest/fast-scope-final.log) · [原生标题与权限核对](../../.tmp/issue86-tao-retest/native-title-check.json) · [修复后排名](../../.tmp/issue86-tao-retest/rank-scoped-native.json)
+
+经用户明确授权，仅对《Preliminary Ideas》与当前百炼 qwen4-max 运行真实追问。测试复用原首问作为 Agent 的可信历史。首轮安全检查发现范围尚未确认并终止，未调用模型。带诊断复跑中，Agent 唯一匹配原文、重排第 1，并核实仅该文档进入生成输入，但回答端返回 llm_error。对同模型同端点发送不含企业内容的短探测返回 HTTP 403 insufficient_quota。最终带引用回答及 Web 保存未通过本轮验收。 [在线追问结果](../../.tmp/issue86-tao-retest/online-result.json) · [纯文本额度探测](../../.tmp/issue86-tao-retest/online-provider-probe.log)
+
+应用户要求切换同一百炼工作空间的 qwen4-35b-a3b 后，原始追问走真实 Agent 内部记忆接口，51.52 秒返回成功。Agent 从可信历史解析文档，真实权限核验与本地重排均通过，唯一证据排第 1。答案说明多查询并行及结果融合减少单一表达造成的漏召回，引用指向预期原文片段。本轮验证到 Agent 回包，未测试 Web 保存。 [模型复测结果](../../.tmp/issue86-tao-retest/online-result-qwen35.json)
