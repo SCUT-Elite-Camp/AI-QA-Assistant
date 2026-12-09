@@ -1,10 +1,11 @@
 """Bounded model transport and staged report generation for Research roles."""
 import logging
 import re
+from urllib.parse import urlsplit
 import requests
 from agent.config.settings import settings
-from agent.llm.provider_options import apply_provider_options
-from .model_budget import post_completion, with_completion_budget
+from agent.llm.provider_options import apply_provider_options, is_groq, is_openrouter
+from .model_budget import post_completion, with_bailian_kimi_options, with_completion_budget
 from .report_content import ReportContent
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,15 @@ class ResearchModelClient(ReportContent):
 
     def _chat(self, payload: dict) -> dict:
         request_payload = dict(payload)
+        compact_retry = request_payload.pop("_research_compact_retry", False)
+        model = str(request_payload.get("model", self.model)).casefold()
+        ark_glm = model.startswith("glm-") and (urlsplit(self.api_base).hostname or "").endswith(".volces.com")
+        if compact_retry and ark_glm:
+            request_payload.pop("enable_thinking", None)
+            request_payload["thinking"] = {"type": "disabled"}
+        if compact_retry and (model.startswith(("qwen", "deepseek"))
+                              or is_openrouter(self.api_base) or is_groq(self.api_base)):
+            request_payload["enable_thinking"] = False
         if request_payload.get('response_format', {}).get('type') == 'json_object':
             # Some compatible endpoints require the literal lowercase word,
             # even when the existing instructions already say "JSON".
@@ -99,12 +109,18 @@ class ResearchModelClient(ReportContent):
         if str(payload.get("model", self.model)).casefold().startswith("qwen-flash") and settings.LLM_THINKING_MODE != "disabled":
             # This model needs bounded reasoning for source status and chronology,
             # including synthesis and localized repairs, not just the audit.
-            if "enable_thinking" not in payload:
+            if not compact_retry and "enable_thinking" not in payload:
                 request_payload["enable_thinking"] = True
             request_payload.setdefault("thinking_budget", 2048)
             if request_payload.get("enable_thinking"):
                 request_payload["max_tokens"] = max(int(request_payload.get("max_tokens", 1800)), int(request_payload["thinking_budget"]) + 1800)
+        host = urlsplit(self.api_base).hostname or ""
+        if model == "glm-5.4" and host.endswith(".maas.aliyuncs.com"):
+            request_payload["enable_thinking"] = True
         reasoning_tokens = request_payload.pop("_research_reasoning_tokens", None)
+        effort = request_payload.pop("_research_kimi_effort", "medium")
+        request_payload = with_bailian_kimi_options(
+            request_payload, model=model, api_base=self.api_base, effort=effort)
         request_payload = with_completion_budget(request_payload, model=self.model, reasoning_tokens=reasoning_tokens)
         request_payload = apply_provider_options(request_payload, self.api_base)
         return post_completion(self.api_base, self.api_key, request_payload, self.timeout_seconds)

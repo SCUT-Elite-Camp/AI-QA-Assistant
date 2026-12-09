@@ -47,7 +47,7 @@ Research DB 跨任务、跨重启累计窗口额度，浏览器不能重置。�
 Fast 不进入此补读循环。
 
 2026-10-15 模式拆分：Fast 和 Thinking 分别由 `agent/chat/fast.py`、
-`agent/chat/thinking.py` 执行。Fast 原问题单次直接检索、程序固定调用工具、一次生成，
+`agent/chat/thinking.py` 执行。Fast 对明确且可唯一定位的多轮指代先做规则补全，再单次直接检索、由程序固定调用工具、按原问题一次生成，
 不规划、不扩展、不生成修复、不追加标题或本轮 Memory 压缩；HTTP 也只尝试一次。
 `auto` 现在按请求复杂度在 Fast 和 Thinking 之间选择。JSON/SSE 共用同一路由和各自业务流程。
 2026-10-19 Thinking 收敛为首轮原问题+工具的统一预算 Agent 循环；Prompt 负责澄清/改写/策略。
@@ -108,6 +108,8 @@ coordinator_approved`。执行期间支持取消。已发布报告不能用旧�
 运行时账目，已知 usage、未知预留、推理子集与工具次数/耗时分别记录。旧 coordinator
 计划保留读取，执行需新建并批准 discovery 计划。
 阶段、预算、恢复兼容性见 [discovery architecture](../../agent/docs/research_discovery_architecture.md)。
+
+已批准的 Discovery 任务在汇总或证据审查阶段遇到可识别的传输错误时，所有者可以从 Web 发起一次恢复。同源接口沿用 `resume-review`，继续校验会话和 CSRF。Agent 从已持久化检查点继续，沿用已计费额度和起始时间，并重新检查当前来源授权。
 
 用户 2026-10-19 指定的本地开发例外：Agent 设置 `RESEARCH_DEVELOPMENT_MODE=true`
 且 `HOST` 为 loopback 时，启用的已登录用户拥有完整 Research 目录文件的访问权，不做

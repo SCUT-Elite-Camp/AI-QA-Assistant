@@ -68,6 +68,27 @@ describe('content cache with authoritative SQLite metadata',()=>{
     fake.down=true
     expect(await readTailMessages(db,input)).toHaveLength(2)
   })
+  it.each(['true', 'false'])('retains the latest verified candidates after a snapshot (cache=%s)', async enabled => {
+    vi.stubEnv('MEMORY_CACHE_ENABLED', enabled)
+    const { db, input, chat, user, message } = await fixture()
+    const messages = [message]
+    for (let sequence = 2; sequence <= 35; sequence++) {
+      messages.push(await appendMessage(db, {
+        chatId: chat, id: randomUUID(), role: sequence % 2 ? 'user' : 'assistant',
+        parts: [{ type: 'text', text: `Message ${sequence}` }],
+      }))
+    }
+    await writeSnapshot(db, {
+      ...input, version: 1, summary: 'Earlier verified conversation.',
+      coveredFromMessageId: message.id, coveredToMessageId: messages[24]!.id,
+      coveredFromSequence: 1, coveredToSequence: 25,
+      evidenceProvenance: { schema_version: 'evidence.provenance.v1', complete: true, dependencies: [] },
+    })
+    const handoff = createCurrentMessageHandoff(user, messages[34]!)
+    const context = await buildPersistentMemoryContext(db, handoff)
+    expect(context.snapshot?.covered_to_sequence).toBe(25)
+    expect(context.tail.map(item => item.sequence)).toEqual([26, 27, 28, 29, 30, 31, 32, 33, 34])
+  })
   it('rejects altered entries and signatures copied to another resource',async()=>{
     const identity={user:'alice',chat:'one'}
     await writeContentCache('memory',[{identity,value:{text:'Original'}}],60)

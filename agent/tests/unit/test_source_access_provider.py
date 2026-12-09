@@ -33,6 +33,25 @@ def test_current_source_acl_and_no_positive_cache():
     assert calls[0][1]["allow_redirects"] is False
 
 
+def test_legacy_title_lookup_returns_only_supplied_same_site_page_ids():
+    access, _, document = provider()
+    calls = []
+
+    def get(url, **options):
+        calls.append((url, options))
+        return SimpleNamespace(status_code=200, json=lambda: {"results": [
+            {"id": "123", "title": "Preliminary Ideas"},
+            {"id": "999", "title": "Preliminary Ideas"},
+        ]})
+
+    access.transport = SimpleNamespace(get=get)
+    legacy = {**document, "title": "123"}
+    other_site = {**legacy, "source_url": "https://other.atlassian.net/wiki/pages/123"}
+    assert access.match_legacy_confluence_title("Preliminary Ideas", {"doc-a": legacy, "other": other_site}) == {"doc-a"}
+    assert calls[0][0] == "https://company.atlassian.net/wiki/rest/api/content/search"
+    assert calls[0][1]["params"]["cql"] == 'type = page AND title = "Preliminary Ideas"'
+    assert calls[0][1]["allow_redirects"] is False
+
 def test_transient_permission_error_retries_current_request_not_a_cached_grant(monkeypatch):
     access, _, _ = provider()
     responses = iter([503, 200])

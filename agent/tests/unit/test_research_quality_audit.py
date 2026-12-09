@@ -24,6 +24,33 @@ def test_counts_only_review_is_no_longer_an_audit():
         validate_audit({"status": "passed", "checked_block_ids": [0], "checked_citation_numbers": [1]}, **inputs)
 
 
+def test_conflicting_quote_representations_are_rejected():
+    verdict, inputs = case()
+    verdict["assertion_checks"][0]["supporting_passages"] = [
+        {"evidence_id": "e1", "quote": "EvidenceGate tests eligible excerpts"}
+    ]
+    with pytest.raises(ValueError, match="research_review_conflicting_quotes"):
+        validate_audit(verdict, **inputs)
+
+
+def test_whole_review_array_requires_unique_complete_fields(monkeypatch):
+    import json
+    from deep_research.team import ResearchRoleModel, ResearchResponseShapeError
+
+    model = ResearchRoleModel(api_base="https://model.test", api_key="test", model="example-model")
+    parts = [{"status": "passed"}, {"issues": []}, {"checked_block_ids": [0]},
+             {"checked_citation_numbers": [1]}, {"full_text_review": {}}]
+    monkeypatch.setattr(model.client, "_chat", lambda payload: {
+        "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(parts)}}]
+    })
+    data = {"phase": "whole_report_review"}
+    assert model.json("reviewer", "Review the whole report.", data)["status"] == "passed"
+    parts[-1] = {"status": "passed"}
+    with pytest.raises(ResearchResponseShapeError) as error:
+        model.json("reviewer", "Review the whole report.", data)
+    assert error.value.feedback["items"][0]["fields"] == ["status"]
+
+
 @pytest.mark.parametrize("mutation,code", [
     (lambda v: v["assertion_checks"].clear(), "audit_incomplete"),
     (lambda v: v["assertion_checks"].append(copy.deepcopy(v["assertion_checks"][0])), "audit_incomplete"),
@@ -85,3 +112,16 @@ def test_non_null_or_arbitrary_quote_decoration_remains_invalid():
     verdict['assertion_checks'][0]['supporting_quotes_note'] = 'Trust the model instead of the original.'
     with pytest.raises(ValueError):
         validate_audit(verdict, **inputs)
+
+def test_verbatim_excerpt_elsewhere_in_same_source_requires_rebinding():
+    from agent.schemas.research import AtomicSupport
+    from deep_research.quality import AssertionCheck, matches_bound_support
+
+    verdict, inputs = case()
+    verdict['assertion_checks'][0]['supporting_quotes']['e1'] = 'EvidenceGate tests eligible excerpts'
+    checks, issues = validate_audit(verdict, **inputs)
+    assert not issues
+    support = AtomicSupport(evidence_id='e1', doc_id='doc-a', content_hash='frozen-hash',
+                            locator='line:1-2', quote='IntentPolicy selects Top-K.')
+    assert isinstance(checks[0], AssertionCheck)
+    assert not matches_bound_support(checks[0], [support])

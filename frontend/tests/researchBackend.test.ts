@@ -24,6 +24,14 @@ describe('trusted Research proxy', () => {
     expect(researchBackendPath('jobs/research-123/snapshot', 'GET')).toBe('/api/research/jobs/research-123/snapshot')
     expect(() => researchBackendPath('jobs/research-123/snapshot', 'POST')).toThrow()
   })
+  it('requires session identity and CSRF for evidence review recovery', async () => {
+    const resource = 'jobs/research-123/resume-review'
+    expect(() => researchBackendPath(resource, 'GET')).toThrow()
+    const event = { req: new Request(`http://web/api/research/${resource}`, { method: 'POST' }) } as HTTPEvent
+    await proxyResearchRequest(event, resource)
+    expect(mocks.csrf).toHaveBeenCalledWith(event)
+    expect(mocks.agent.mock.calls[0]![1].headers).toEqual({ 'X-User-ID': 'alice' })
+  })
   it('uses the enabled session identity and ignores browser credentials', async () => {
     const event = { req: new Request('http://web/api/research/jobs', { method: 'POST', headers: {
       'X-User-ID': 'admin', Authorization: 'Bearer browser-key',

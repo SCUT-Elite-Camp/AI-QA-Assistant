@@ -47,6 +47,27 @@ def _client(tmp_path: Path) -> tuple[TestClient, ResearchControlPlane]:
     return TestClient(application), control_plane
 
 
+def test_create_rejects_exhausted_planning_window_before_enqueue(tmp_path, monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from agent.api.research_routes import create_research_job
+    from agent.config.settings import settings
+    from agent.schemas.research import ResearchJobStatus, ResearchRequest
+    from deep_research.planner import ModelResearchPlanner
+
+    _, service = _client(tmp_path)
+    service.planner = ModelResearchPlanner(api_base="https://model.test/v1", api_key="test", model="test")
+    monkeypatch.setattr(settings, "RESEARCH_WINDOW_COMPLETION_TOKENS", 10000)
+    monkeypatch.setattr(service.repository, "model_window_usage",
+        lambda: {"completion_tokens_committed": 10000, "input_tokens_committed": 0, "model_calls": 1})
+    req = ResearchRequest(query="Compare these sources.", source_scope={"document_ids": ["doc-a", "doc-b"]})
+    with pytest.raises(HTTPException) as error:
+        create_research_job(req, "alice", service, SimpleNamespace(authorize_request=lambda request, *_: request))
+    assert error.value.status_code == 429
+    assert error.value.detail["code"] == "research_cost_window_exceeded"
+    assert not service.repository.list_jobs([ResearchJobStatus.CREATED])
+
+
 def test_api_create_view_and_approve_real_control_plane_entities(tmp_path: Path) -> None:
     client, control_plane = _client(tmp_path)
     response = client.post(

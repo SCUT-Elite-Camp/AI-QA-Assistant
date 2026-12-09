@@ -135,7 +135,9 @@ class LocalJsonSearchBackend:
 
 
 class LocalToolError(RuntimeError):
-    pass
+    def __init__(self, message, *, available_lines=None):
+        super().__init__(message)
+        self.available_lines = available_lines
 
 
 class LocalToolTimeout(LocalToolError):
@@ -174,6 +176,7 @@ class OriginalRead:
     excerpt: str
     content_hash: str
     anchor_excerpt: str | None = None
+    total_lines: int | None = None
 
 
 class LocalResearchToolAdapter:
@@ -319,10 +322,10 @@ class LocalResearchToolAdapter:
                     content_hash=content_hash,
                     anchor_excerpt=str(chunk.get("text") or chunk.get("chunk_text") or ""),
                 )
-            raise LocalToolError(f"document_chunk_not_found:{requested_locator}")
+            raise LocalToolError(f"document_chunk_not_found:{requested_locator}", available_lines=[1, max(1, len(content.splitlines()))])
         lines = content.splitlines() or [content]
         if start_line > len(lines):
-            raise LocalToolError("document_range_out_of_bounds")
+            raise LocalToolError("document_range_out_of_bounds", available_lines=[1, len(lines)])
         effective_end = min(end_line or len(lines), len(lines))
         excerpt = "\n".join(lines[start_line - 1:effective_end]).strip()
         if not excerpt:
@@ -333,6 +336,7 @@ class LocalResearchToolAdapter:
             locator=f"line:{start_line}-{effective_end}",
             excerpt=excerpt,
             content_hash=content_hash,
+            total_lines=len(lines),
         )
 
     @classmethod
@@ -460,7 +464,7 @@ class EnterpriseResearchToolAdapter(LocalResearchToolAdapter):
                 body = str(payload.get("content") or "") or "\n\n".join(str(c.get("text") or c.get("chunk_text") or "") for c in chunks)
                 lines = body.splitlines()
                 if start_line < 1 or start_line > len(lines) or (end_line is not None and end_line < start_line):
-                    raise LocalToolError("invalid_document_range")
+                    raise LocalToolError("invalid_document_range", available_lines=[1, len(lines)])
                 last = min(end_line or len(lines), len(lines))
                 excerpt = "\n".join(lines[start_line - 1:last]).strip()
                 location = f"line:{start_line}-{last}"
@@ -468,7 +472,8 @@ class EnterpriseResearchToolAdapter(LocalResearchToolAdapter):
                 raise LocalToolError("empty_document_excerpt")
             self._allowed(context)
             anchor = str(chunks[position].get("text") or chunks[position].get("chunk_text") or "") if locator else excerpt
-            return OriginalRead(doc_id, snapshot.version, location, excerpt, snapshot.content_hash, anchor)
+            return OriginalRead(doc_id, snapshot.version, location, excerpt, snapshot.content_hash, anchor,
+                                total_lines=None if locator else len(lines))
 
         return self._run(read, context.timeout_seconds)
 

@@ -110,7 +110,7 @@ def test_reviewer_parse_failures_use_the_same_durable_protocol_limit(tmp_path, a
         approve(runtime, job)
         runtime.scan_once()
         repo = runtime.control_plane.repository
-        assert model.audits == 2
+        assert model.audits == (2 if always_invalid else 3)
         invalid = [s for s in repo.list_team_entities('agent_step', job.research_id) if s.action == 'invalid_verdict']
         assert len(invalid) == (2 if always_invalid else 1)
         if always_invalid:

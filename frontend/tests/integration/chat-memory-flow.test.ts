@@ -426,6 +426,27 @@ describe('chat persistence and memory compaction', () => {
   })
 
 
+  it('schedules post-turn compaction without waiting for the snapshot', async () => {
+    const pending = Promise.withResolvers<'applied'>()
+    mocks.compactAfterSuccessfulAssistantPersistence.mockReturnValueOnce(pending.promise)
+    mocks.requireOwnedChat.mockResolvedValue({
+      actor: { isAuthenticated: true, userId: 'user-1' },
+      chat: { id: 'chat-1', topicId: null, historyRevision: 3, weightMode: 'fast' },
+    })
+    const waitUntil = vi.fn<(job: Promise<void>) => void>()
+    const handler = await loadChatHandler()
+    const stream = await handler({ waitUntil })
+    await stream.execute({ writer: { write: vi.fn() } })
+    await stream.onFinish({ isAborted: false })
+
+    expect(mocks.appendMessage).toHaveBeenCalledOnce()
+    expect(waitUntil).toHaveBeenCalledOnce()
+    expect(mocks.recordMemoryCompaction).not.toHaveBeenCalled()
+    pending.resolve('applied')
+    await waitUntil.mock.calls[0]![0]
+    expect(mocks.recordMemoryCompaction).toHaveBeenCalledWith('success')
+  })
+
   it('absorbs a compaction failure after the assistant row is durable', async () => {
     mocks.compactAfterSuccessfulAssistantPersistence.mockRejectedValueOnce(
       new Error('Agent compaction unavailable')

@@ -14,7 +14,7 @@ import re
 def research_error_code(exc: Exception) -> str:
     """Expose stable codes, never arbitrary transport messages or source contents."""
     code = str(exc).split(":", 1)[0]
-    if re.fullmatch(r"research_[a-z_]+", code) or code in {
+    if re.fullmatch(r"research_[a-z0-9_]+", code) or code in {
         "document_chunk_not_found", "invalid_document_range", "document_range_out_of_bounds",
         "empty_document_excerpt", "document_version_changed", "document_outside_manifest",
     }:

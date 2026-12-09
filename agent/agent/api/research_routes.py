@@ -20,6 +20,7 @@ from deep_research.repository import (
 from deep_research.progress import ResearchProgressService
 from deep_research.service import ResearchControlPlane, ResearchControlPlaneError
 from agent.schemas.research import (
+    ResearchBudgetRecoverySource,
     ResearchEventsResponse,
     ResearchEventType,
     ResearchJob,
@@ -189,7 +190,7 @@ def _raise_http_error(exc: Exception) -> None:
     if isinstance(exc, (ResearchConflictError, ResearchControlPlaneError)):
         code = getattr(exc, "code", "research_conflict")
         raise HTTPException(
-            status_code=409,
+            status_code=429 if code == "research_cost_window_exceeded" else 409,
             detail={"code": code, "message": str(exc)},
         ) from exc
     if isinstance(exc, ManifestResolutionError):
@@ -262,12 +263,57 @@ def get_research_snapshot(
     limit: int = Query(default=50, ge=1, le=100),
     job: ResearchJob = Depends(get_authorized_research_job),
     progress_service: ResearchProgressService = Depends(get_research_progress_service),
+    control_plane: ResearchControlPlane = Depends(get_research_control_plane),
+    access: ResearchAccessPolicy = Depends(get_research_access_policy),
 ) -> ResearchSnapshot:
     """Share one fresh authorization boundary across the three polling views."""
     try:
+        progress = progress_service.get_progress(research_id)
+        if job.status == "failed" and job.manifest_hash and job.error_code in {
+            "research_cost_window_exceeded", "research_completion_budget_exceeded",
+            "research_runtime_budget_exceeded",
+        }:
+            manifest = control_plane.get_manifest(research_id)
+            frozen = {document.doc_id: document for document in manifest.documents}
+            checked = {}
+            sources = []
+            seen = set()
+            for item in control_plane.repository.list_evidence(research_id):
+                original = frozen.get(item.doc_id)
+                if (not original or item.doc_id in seen or item.content_hash != original.content_hash
+                        or item.document_version != original.version):
+                    continue
+                if item.doc_id not in checked:
+                    try:
+                        access.authorize_document(job, manifest, item.doc_id)
+                        current = control_plane.source_resolver.resolve(
+                            research_id, SourceScope(document_ids=[item.doc_id])).documents[0]
+                        checked[item.doc_id] = (current.content_hash, current.version) == (
+                            original.content_hash, original.version)
+                    except (ResearchAccessError, ManifestResolutionError):
+                        checked[item.doc_id] = False
+                if checked[item.doc_id]:
+                    seen.add(item.doc_id)
+                    sources.append(ResearchBudgetRecoverySource(
+                        doc_id=item.doc_id, locator=item.locator, excerpt=item.excerpt[:800]))
+                    if len(sources) == 12:
+                        break
+            gaps = []
+            if job.plan_version is not None:
+                plan = control_plane.get_plan(research_id, job.plan_version)
+                evidence = {item.evidence_id: item for item in control_plane.repository.list_evidence(research_id)}
+                covered_tasks = {evidence[ref["evidence_id"]].task_id
+                    for step in control_plane.repository.list_team_entities("agent_step", research_id)
+                    if step.action == "v3_direction_complete"
+                    for finding in step.detail.get("findings", [])
+                    for ref in finding["supports"] if ref["evidence_id"] in evidence
+                    and checked.get(evidence[ref["evidence_id"]].doc_id)}
+                gaps = [task.question for task in plan.tasks if task.task_id not in covered_tasks]
+            progress = progress.model_copy(update={
+                "budget_recovery_sources": sources, "budget_recovery_gaps": gaps})
         return ResearchSnapshot(
             job=job,
-            progress=progress_service.get_progress(research_id),
+            progress=progress,
             events=progress_service.get_events(research_id, after_event_id=after_event_id, limit=limit),
             team=progress_service.team_summary(research_id),
         )
@@ -325,6 +371,19 @@ def cancel_research_job(
 ) -> ResearchJob:
     try:
         return control_plane.cancel_job(research_id)
+    except Exception as exc:
+        _raise_http_error(exc)
+        raise AssertionError("unreachable")
+
+
+@router.post("/jobs/{research_id}/resume-review", response_model=ResearchJob)
+def resume_research_review(
+    research_id: str,
+    control_plane: ResearchControlPlane = Depends(get_research_control_plane),
+    job: ResearchJob = Depends(get_authorized_research_job),
+) -> ResearchJob:
+    try:
+        return control_plane.retry_review(research_id)
     except Exception as exc:
         _raise_http_error(exc)
         raise AssertionError("unreachable")

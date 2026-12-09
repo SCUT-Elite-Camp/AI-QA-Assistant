@@ -45,10 +45,12 @@ answer request. Legacy `vision_status` database fields remain for compatibility,
 without a model execution or status-transition service.
 
 2026-10-15 implementation: [Fast / Thinking mode contract](chat_mode_contract.md).
-Fast uses the original query, deterministic source/file tools and at most
-one generation call, with visual understanding included in that same call.
-No rewriting, expansion, model tool selection, generation repair or implicit
-Thinking fallback is allowed. `agent/chat/fast.py` and `agent/chat/thinking.py`
+Fast uses deterministic source/file tools and at most one generation call,
+including visual understanding. When a clear follow-up refers to a unique
+anchor in the latest eligible user message, Fast resolves that anchor for
+retrieval and reranking. It preserves the original question for generation.
+General expansion, model tool selection, generation repair and implicit
+Thinking fallback remain disabled. `agent/chat/fast.py` and `agent/chat/thinking.py`
 own independent pipelines, shared by their JSON and SSE entry points.
 Thinking starts with the original question and permitted tools in one bounded
 Agent loop. The Prompt owns clarification, query rewriting and strategy choice;
@@ -65,7 +67,8 @@ binding the original SHA-256 and evidence version. The Reader validates both
 and fetches the original through a hash/version-bound attachment content URL.
 Fast image generation requires a multimodal model and `FAST_MODEL_SUPPORTS_IMAGES=true`;
 otherwise it returns `unsupported` before generation. `FAST_CONTEXT_MAX_CHARS`
-defaults to 12000. Fast has no provider retry, model fallback or post-turn compaction.
+defaults to 12000. Fast has no provider retry or model fallback. With persistent Memory enabled,
+Web can request deterministic snapshot compaction after durable Fast answers.
 
 Uploaded files (2026-10-15): the Agent hosts `/private-files/v1/**` in the same
 process when attachments or Personal Library are enabled. These server-only
@@ -523,6 +526,22 @@ production code contains no test-mode switch.
 
 ## Local Deep Research API
 
+On an approved Research job stopped by the runtime or spending budget, the
+authorized snapshot can include `progress.budget_recovery_sources` and
+`progress.budget_recovery_gaps`. It rechecks current document access and
+version/hash before returning excerpts. These fields describe retained progress.
+The report endpoint still requires a published report.
+
+`POST /api/research/jobs/{research_id}/resume-review` is an owner-authorized mutation.
+The Web proxy requires a signed-in session and CSRF validation. The owner can schedule
+one recovery after a recognized transport error or cleared shared cost window in Discovery
+synthesis, evidence review, or report repair within the original runtime and token budgets. The route retains its existing
+name for compatibility. The dispatcher uses the existing checkpoint and any already
+saved chapters or draft. Previously reserved tokens
+remain charged and current source access is checked again. Ineligible jobs return
+HTTP 409. The report is published only after review and the final release check.
+
+
 The only executable Research harness uses `execution_mode=coordinator`; older saved
 Plans default to `legacy` for reading, cannot be approved/resumed, and require a
 new job with explicit approval. The coordinator receives the question and complete
@@ -830,3 +849,24 @@ coverage has been removed. The private binding report records
 `claim_completeness=model_selected_not_verified`: source binding and MiniCheck of
 declared claims do not prove that every factual assertion was extracted. The
 public display schema and all native access/version/hash checks remain unchanged.
+
+## Discovery v3 contract preparation
+
+The opt-in internal protocol research.discovery.v3 is defined in contracts_v3,
+contract_artifacts_v3, contract_adapter_v3 and contract_journal_v3. It has no new
+public route or default runtime selection in stage one. Existing API schema
+versions remain readable. Callers supply server-owned target, identity, source
+version and authorization context. Stage-one SQLite journals support isolated
+replay. Production integration must provide worker fencing, source-native checks,
+shared job budgets and transactional publishing before enabling new tasks.
+
+## Discovery v3 rollout
+
+Set RESEARCH_DISCOVERY_V3_ENABLED=true in the Agent API and Research worker
+process environment to select v3 for newly created enterprise Research jobs.
+The job stores protocol_version, and dispatch and recovery select the stored
+version. Legacy rows default to research.discovery.legacy. Disabling the
+setting changes selection for new jobs; existing v3 jobs keep their protocol.
+The progress response exposes protocol_version, accepted_targets and
+failed_target_id as additive fields. Existing signed-session, CSRF, source
+Reader and report routes remain the public entry points.

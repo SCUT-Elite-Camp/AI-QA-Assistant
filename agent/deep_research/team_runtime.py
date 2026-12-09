@@ -47,7 +47,7 @@ class ResearchTeamRuntime:
         builder.add_edge(START, "prepare")
         builder.add_edge("prepare", "explore")
         builder.add_edge("explore", "compose")
-        builder.add_edge("compose", "review")
+        builder.add_edge("compose", END if self.draft_only else "review")
         builder.add_conditional_edges("review", self._review_route, {"check": "check", "repair": "repair"})
         builder.add_edge("repair", "review")
         builder.add_edge("check", "publish")
@@ -102,19 +102,10 @@ class ResearchTeamRuntime:
         rid = state["research_id"]
         report = self.coordinator.final_check(rid)
         self._assert_runtime_budget(rid)
-        self.repository.save_report(report)
-        self.events.report_ready(rid, report.report_id)
+        if not self.repository.publish_completed_report(report):
+            raise ResearchReviewRejected("research_release_state_changed")
         if self.stage_hook:
             self.stage_hook(rid, "report_persisted")
-        # Finalize cannot call _stage after COMPLETED: its model/tool guard rejects terminal jobs.
-        self.events.stage_completed(rid, "publish_report")
-        completed = self.repository.transition_job(rid, expected_statuses=[ResearchJobStatus.SYNTHESIZING],
-            status=ResearchJobStatus.COMPLETED, current_stage="completed", result_status=report.result_status)
-        if completed is None:
-            raise ResearchReviewRejected("research_release_state_changed")
-        self.events.stage_started(rid, "completed")
-        self.events.stage_completed(rid, "completed")
-        self.events.job_completed(rid, report.result_status.value)
         return {"current_stage": "completed", "entity_ids": [report.report_id]}
 
 
@@ -126,12 +117,14 @@ class ResearchTeamRuntime:
         *,
         stage_hook: Callable[[str, str], None] | None = None,
         event_recorder: ResearchEventRecorder | None = None,
+        draft_only: bool = False,
     ) -> None:
         self.control_plane = control_plane
         self.repository: SQLiteResearchRepository = control_plane.repository
         self.coordinator = coordinator
         self.stage_hook = stage_hook
         self.events = event_recorder or control_plane.events
+        self.draft_only = draft_only
         self.graph = self._build(checkpointer)
 
     @staticmethod

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm'
 import type {
   MemorySnapshotStatus
 } from '../database/schema'
@@ -53,6 +53,8 @@ export interface ReadMemoryInput {
 
 export interface ReadTailInput extends ReadMemoryInput {
   afterSequence: number
+  beforeSequence?: number
+  newestFirst?: boolean
   limit: number
 }
 
@@ -146,6 +148,9 @@ function validateTailWindow(input: ReadTailInput): void {
   if (!Number.isSafeInteger(input.afterSequence) || input.afterSequence < 0) {
     throw new RangeError('afterSequence must be a non-negative safe integer')
   }
+  if (input.beforeSequence !== undefined && (!Number.isSafeInteger(input.beforeSequence) || input.beforeSequence <= input.afterSequence)) {
+    throw new RangeError('beforeSequence must be an integer greater than afterSequence')
+  }
   if (!Number.isSafeInteger(input.limit) || input.limit <= 0) {
     throw new RangeError('limit must be a positive safe integer')
   }
@@ -207,12 +212,19 @@ export async function readTailMessages(
   validateTailWindow(input)
   await requireOwnedChat(db, input.actorUserId, input.chatId)
 
+  const scope = and(
+    eq(tables.messages.chatId, input.chatId),
+    eq(tables.messages.historyRevision, input.historyRevision),
+    gt(tables.messages.sequence, input.afterSequence),
+    input.beforeSequence === undefined ? undefined : lt(tables.messages.sequence, input.beforeSequence)
+  )
+  const order = input.newestFirst ? desc(tables.messages.sequence) : asc(tables.messages.sequence)
   if(cacheFlag('MEMORY_CACHE_ENABLED')){
     // Read current IDs/order, not cached ownership or a cached history list.
     // Immutable records survive new turns; only new/missing bodies hit SQL.
     const heads=await db.select({id:tables.messages.id,sequence:tables.messages.sequence,role:tables.messages.role})
-      .from(tables.messages).where(and(eq(tables.messages.chatId,input.chatId),eq(tables.messages.historyRevision,input.historyRevision),gt(tables.messages.sequence,input.afterSequence)))
-      .orderBy(asc(tables.messages.sequence)).limit(input.limit)
+      .from(tables.messages).where(scope)
+      .orderBy(order).limit(input.limit)
     const identities=heads.map(head=>memoryCacheIdentity(input,{messageId:head.id,sequence:head.sequence}))
     const cached=await readContentCache<TailMessageDto>('memory',identities)
     const valid=(value:TailMessageDto|undefined,index:number)=>value && value.id===heads[index]!.id && value.sequence===heads[index]!.sequence && value.role===heads[index]!.role && value.historyRevision===input.historyRevision
@@ -232,12 +244,8 @@ export async function readTailMessages(
 
   const messages = await db.select()
     .from(tables.messages)
-    .where(and(
-      eq(tables.messages.chatId, input.chatId),
-      eq(tables.messages.historyRevision, input.historyRevision),
-      gt(tables.messages.sequence, input.afterSequence)
-    ))
-    .orderBy(asc(tables.messages.sequence))
+    .where(scope)
+    .orderBy(order)
     .limit(input.limit)
 
   return messages.map(toTailMessageDto)

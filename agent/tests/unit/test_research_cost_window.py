@@ -62,6 +62,25 @@ def test_two_database_connections_cannot_both_spend_the_last_window_tokens(tmp_p
         second.close()
 
 
+def test_exploration_cannot_consume_shared_closeout_headroom(tmp_path, monkeypatch):
+    from deep_research.model_budget import ResearchWindowCompletionExceeded, shared_window_headroom_scope
+
+    monkeypatch.setattr(settings, "RESEARCH_WINDOW_COMPLETION_TOKENS", 10000)
+    repo = SQLiteResearchRepository(tmp_path / "headroom.db")
+    jobs(repo)
+    try:
+        repo.reserve_model_tokens("r1", 4000, 10000)
+        with shared_window_headroom_scope(4096):
+            with pytest.raises(ResearchWindowCompletionExceeded) as error:
+                repo.reserve_model_tokens("r2", 2048, 10000)
+            assert error.value.remaining == 1904
+            repo.reserve_model_tokens("r2", 1904, 10000)
+        repo.reserve_model_tokens("r2", 4096, 10000)
+        assert repo.model_window_usage()["completion_tokens_committed"] == 10000
+    finally:
+        repo.close()
+
+
 def test_actual_usage_reconciles_but_repeated_settlement_does_not_refund_twice(tmp_path):
     repo = SQLiteResearchRepository(tmp_path / "r.db")
     jobs(repo)
@@ -73,6 +92,47 @@ def test_actual_usage_reconciles_but_repeated_settlement_does_not_refund_twice(t
         assert window["completion_tokens_committed"] == 200 and window["input_tokens_committed"] == 300
         assert window["unknown_completion_reservations"] == 0
         assert repo.model_usage_summary("r1")["execution"]["reported_input_tokens"] == 300
+    finally:
+        repo.close()
+
+
+@pytest.mark.parametrize(("remaining", "sent_cap"), [(5268, 2048), (1500, 1500), (1023, None)])
+def test_explorer_resizes_preflight_without_extra_model_calls(tmp_path, monkeypatch, remaining, sent_cap):
+    monkeypatch.setattr(settings, "RESEARCH_WINDOW_COMPLETION_TOKENS", 128000)
+    monkeypatch.setattr(settings, "LLM_THINKING_MODE", "enabled")
+    monkeypatch.setattr(settings, "RESEARCH_MODEL_REASONING_TOKENS", 4096)
+    from deep_research.team import ResearchRoleModel
+
+    repo = SQLiteResearchRepository(tmp_path / "resize.db")
+    jobs(repo)
+    response = Mock()
+    response.status_code = 200
+    response.json.return_value = {
+        "choices": [{"finish_reason": "stop", "message": {"content": '{"action":"read"}'}}],
+        "usage": {"completion_tokens": 70, "prompt_tokens": 80},
+    }
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "post", post)
+    try:
+        repo.reserve_model_tokens("r1", 128000 - remaining, 128000)
+        role_model = ResearchRoleModel(api_base="https://model.test/v1", api_key="test", model="plain-test")
+        with completion_budget_scope(16000,
+            request_reserve_hook=lambda cap, inputs: repo.reserve_model_tokens("r2", cap, 16000, input_tokens=inputs),
+            request_settle_hook=repo.settle_model_tokens):
+            if sent_cap is None:
+                with pytest.raises(ResearchTokenBudgetExceeded, match="research_cost_window_exceeded"):
+                    role_model.json("explorer", "Choose one action.", {"protocol_version": "research.discovery.v3"})
+                post.assert_not_called()
+                assert repo.model_window_usage()["model_calls"] == 1
+            else:
+                assert role_model.json("explorer", "Choose one action.",
+                                       {"protocol_version": "research.discovery.v3"}) == {"action": "read"}
+                post.assert_called_once()
+                payload = post.call_args.kwargs["json"]
+                assert payload["max_tokens"] == sent_cap
+                assert not any(key.startswith("_research_") for key in payload)
+                assert repo.model_tokens_used("r2") == 70
+                assert repo.model_window_usage()["model_calls"] == 2
     finally:
         repo.close()
 

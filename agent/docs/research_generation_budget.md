@@ -135,3 +135,15 @@ or rejected draft into a passed report.
 Tests from agent/: python -m pytest tests/unit/test_research_model_budget.py
 tests/unit/test_research_cost_window.py tests/unit/test_research_quality_audit.py
 tests/unit/test_research_agent_metering.py tests/integration/test_research_discovery.py
+
+When Discovery synthesis or short-report generation truncates its structured
+output, its existing second delivery attempt requests a compact, complete JSON
+response. The request adapter reduces reasoning where the configured provider
+supports that control. Other compatible endpoints receive the compact prompt
+with their normal request fields. This recovery uses the original approved
+execution limits and still requires normal evidence binding and audit.
+
+Role responses may contain a single object inside an array on compatible
+providers. Research unwraps only that shape before the same role and access
+checks. Empty arrays, multiple actions, nested arrays and scalars are rejected.
+Shape feedback reports only the root type and, for arrays, the item count.

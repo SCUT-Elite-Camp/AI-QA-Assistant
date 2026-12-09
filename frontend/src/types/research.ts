@@ -146,6 +146,8 @@ export interface ResearchJob {
   task_total: number
   task_completed: number
   evidence_count: number
+  review_recovery_count?: number
+  protocol_version?: 'research.discovery.legacy' | 'research.discovery.v3'
   failure_stage: string | null
   error_code: string | null
   created_at: string
@@ -261,10 +263,15 @@ export interface ResearchProgressError {
 }
 
 export interface ResearchProgress {
+  budget_recovery_sources?: { doc_id: string, locator: string, excerpt: string }[]
+  budget_recovery_gaps?: string[]
   schema_version: 'research.progress.v1'
   research_id: string
   status: ResearchJobStatus
   result_status: ResearchResultStatus | null
+  protocol_version?: string | null
+  accepted_targets?: number | null
+  failed_target_id?: string | null
   current_stage: string
   progress_percent: number
   task_total: number

@@ -82,6 +82,40 @@ def test_uses_original_query_once_and_never_exposes_tools(query):
     assert not hasattr(turn.result, "answer_repair_attempted")
 
 
+@pytest.mark.parametrize(("question", "authorized", "filters", "expected"), [
+    ("According to the same document, what is its main purpose?", ["target"], {}, {"doc_ids": ["target"]}),
+    ("According to the same document, what is its main purpose?", ["target", "duplicate"], {}, {}),
+    ("According to the same document, what is its main purpose?", ["other"], {}, {}),
+    ("According to the same document, what is its main purpose?", ["target", "other"],
+     {"doc_ids": ["other"]}, {"doc_ids": ["other"]}),
+    ('Switch to the document "Corrective Retrieval".', ["target", "other"], {}, {}),
+])
+def test_fast_scopes_only_a_unique_authorized_document_reference(question, authorized, filters, expected):
+    from agent.memory.coordinator import MemoryView
+    from agent.schemas.chat import MemoryMessage
+    from agent.service.access_guard import AccessGuard
+
+    titles = {"target": "Preliminary Ideas", "duplicate": "Preliminary Ideas",
+              "other": "Corrective Retrieval"}
+    permission = SimpleNamespace(
+        get_accessible_doc_ids_strict=lambda user_id, doc_ids=None: [
+            value for value in authorized if doc_ids is None or value in doc_ids],
+        source_provider=SimpleNamespace(_load=lambda doc_id: {"title": titles[doc_id]}),
+    )
+    history = (MemoryMessage(id="previous", sequence=1, revision=1, role="user",
+                            content='Explain the "Multi-Query Fusion" entry in the document "Preliminary Ideas".'),)
+    executor = Executor()
+    pipeline = FastPipeline(llm=Model(), executor=executor,
+        memory=SimpleNamespace(prepare=lambda _: MemoryView(history=history)), citations=CitationChecker())
+    request = ChatRequest(query=question, user_id="alice", filters=filters)
+    token = CURRENT_ACCESS_GUARD.set(AccessGuard(permission, request, "followup-scope"))
+    try:
+        pipeline.run(request, trace_id="followup-scope")
+    finally:
+        CURRENT_ACCESS_GUARD.reset(token)
+    assert executor.calls[0]["arguments"]["filters"] == expected
+
+
 def test_ignores_rewrite_and_subqueries_in_injected_plan():
     turn, model, executor = run(plan=QueryPlan(original_query="Question", standalone_query="Rewritten",
                                              sub_queries=["expanded A", "expanded B"]))
@@ -230,3 +264,35 @@ def test_retired_fact_commands_follow_the_normal_model_path(query):
     assert turn.response.answer == "A normal model response."
     assert len(model.calls) == 1
     assert executor.calls == []
+
+
+@pytest.mark.parametrize(("previous", "question", "expected"), [
+    ('Explain Multi-Query Fusion in "Preliminary Ideas".',
+     "What is the main purpose of that feature, based on the same document?",
+     "What is the main purpose of Multi-Query Fusion, based on Preliminary Ideas?"),
+    ("Compare Multi-Query Fusion and Hybrid Retrieval in Preliminary Ideas.",
+     "What is the main purpose of that feature?", None),
+    ("Explain Multi-Query Fusion in Preliminary Ideas.",
+     "What does the Answer Generation section say instead?", None),
+    ("Explain Multi-Query Fusion in Preliminary Ideas.",
+     "What is hybrid search?", None),
+    ("", "What is the main purpose of that feature?", None),
+])
+def test_fast_resolves_only_unambiguous_followups(previous, question, expected):
+    from agent.memory.coordinator import MemoryView
+    from agent.schemas.chat import MemoryMessage
+
+    history = (MemoryMessage(id="previous", sequence=1, revision=1,
+                             role="user", content=previous),) if previous else ()
+    model, executor = Model(), Executor()
+    pipeline = FastPipeline(
+        llm=model, executor=executor,
+        memory=SimpleNamespace(prepare=lambda _: MemoryView(history=history)),
+        citations=CitationChecker(),
+    )
+    turn = pipeline.run(ChatRequest(query=question), trace_id="followup")
+    assert turn.response.status == "success"
+    assert executor.calls[0]["arguments"]["query"] == (expected or question)
+    assert turn.plan.standalone_query == (expected or question)
+    assert "Original question:\n" + question in model.calls[0][0][-1]["content"]
+    assert len(model.calls) == len(executor.calls) == 1

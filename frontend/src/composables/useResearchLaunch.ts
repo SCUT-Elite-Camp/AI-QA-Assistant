@@ -28,6 +28,9 @@ export function useResearchLaunch() {
       if (!user.value) throw new Error('Sign in before starting Deep Research.')
       const requestKey = normalizedQuery
       if (pendingJob?.key !== requestKey) {
+        const wordLimit = normalizedQuery.match(/\b(?:at most|no more than|within|up to)\s+(\d+)\s+words?\b/i)
+          ?? normalizedQuery.match(/(?:最多|不超过|控制在)\s*(\d+)\s*(?:字|词)/)
+        const maxWords = wordLimit ? Number(wordLimit[1]) : undefined
         const job = await api.createJob({
           schema_version: 'research.v2',
           query: normalizedQuery,
@@ -44,6 +47,7 @@ export function useResearchLaunch() {
             sections: [],
             include_citations: true,
             include_limitations: true,
+            ...(maxWords && Number.isSafeInteger(maxWords) && maxWords <= 100_000 ? { max_words: maxWords } : {}),
           },
           profile: 'standard',
           user_notes: 'Prefer official and primary sources, cross-check key facts, and state anything that cannot be verified.',

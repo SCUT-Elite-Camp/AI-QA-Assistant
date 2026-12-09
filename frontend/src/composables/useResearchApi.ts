@@ -31,6 +31,10 @@ export function useResearchApi() {
     })
   }
 
+  async function retryReview(researchId: string) {
+    return $fetch<ResearchJob>(`${apiBase}/jobs/${encodeURIComponent(researchId)}/resume-review`, { method: 'POST', headers: mutationHeaders() })
+  }
+
   async function cancelJob(researchId: string): Promise<ResearchJob> {
     return $fetch<ResearchJob>(`${apiBase}/jobs/${encodeURIComponent(researchId)}/cancel`, { method: 'POST', headers: mutationHeaders() })
   }
@@ -63,5 +67,5 @@ export function useResearchApi() {
     })
   }
 
-  return { createJob, getJob, getPlan, revisePlan, approveJob, cancelJob, sendMessage, getReport, getProgress, getEvents, getSnapshot, apiBase }
+  return { createJob, getJob, getPlan, revisePlan, approveJob, cancelJob, retryReview, sendMessage, getReport, getProgress, getEvents, getSnapshot, apiBase }
 }
