@@ -20,6 +20,8 @@ class Backend:
 
 
 def build(tmp_path, monkeypatch, caplog):
+    # This diagnostic fixture deliberately exercises pure neural ranking loss.
+    monkeypatch.setenv('RETRIEVAL_RANKING_POLICY', 'neural')
     monkeypatch.setenv("RETRIEVAL_AUDIT_ENABLED", "true")
     monkeypatch.setenv("RERANK_ENABLED", "true")
     caplog.set_level(logging.INFO, logger="retrieval.audit")

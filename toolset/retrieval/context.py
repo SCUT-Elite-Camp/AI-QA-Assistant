@@ -7,7 +7,7 @@ def identity(row):
             row.get('version_id'), row.get('chunk_id') or row.get('evidence_id'))
 
 
-def attach_context(rows, lookup):
+def attach_context(rows, lookup, *, related_ids=None):
     if os.getenv('RETRIEVAL_CONTEXT_ENABLED', 'true').lower() not in {'true', 'yes', '1'}:
         return rows
     seen = {identity(row) for row in rows}
@@ -16,8 +16,10 @@ def attach_context(rows, lookup):
     for row in rows:
         contexts = []
         locator = row.get('locator') or {}
-        for key in ('previous_chunk_id', 'next_chunk_id'):
-            neighbor_id = locator.get(key)
+        candidates = [locator.get(key) for key in ('previous_chunk_id', 'next_chunk_id')]
+        if related_ids is not None:
+            candidates.extend(related_ids(row))
+        for neighbor_id in dict.fromkeys(candidates):
             if not neighbor_id:
                 continue
             neighbor = lookup(row, neighbor_id)
@@ -27,7 +29,9 @@ def attach_context(rows, lookup):
                 continue
             if neighbor.get('read_status') != 'original_excerpt_loaded':
                 continue
-            if (neighbor.get('locator') or {}).get('section_path') != locator.get('section_path'):
+            neighbor_locator = neighbor.get('locator') or {}
+            same_table = bool(row.get('table_id') and neighbor.get('table_id') == row['table_id'])
+            if not same_table and neighbor_locator.get('section_path') != locator.get('section_path'):
                 continue
             text = str(neighbor.get('chunk_text') or neighbor.get('content') or '')
             if not text.strip() or len(text) > min(2000, remaining):

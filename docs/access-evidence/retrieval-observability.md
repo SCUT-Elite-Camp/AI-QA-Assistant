@@ -26,6 +26,7 @@ Console records remain available through the configured Docker log driver.
 `retrieval_stage`, `retrieval_error`, and `retrieval_end` are correlated by trace.
 Search stages include `vector_candidates`, `bm25_candidates`, `candidate_cache`,
 `fused_candidates`, `routed_candidates` (routed entry only),
+`table_candidates` (bounded current-source row-group expansion when reranking),
 `normalized_candidates`, `rerank_input`, `ranked_results`, `returned_results`,
 and `expanded_context`.
 
@@ -34,6 +35,8 @@ vector/BM25 branch events for work that did not execute. Injected/custom backend
 also need not expose branch internals. These are not zero-recall events.
 
 Rows contain rank, document/chunk/version IDs and available ranking scores.
+For the optional ensemble, `ranking_score` is an RRF rank-aggregation value and
+`ranking_policy` identifies the final selector; neither expresses answer confidence.
 For built-in hybrid search, `fused_candidates` also logs numeric fusion metadata
 (`rrf_k`, `lexical_weight`, and on uncached runs `bm25_matched_count`, the number of lexically matched BM25 candidates entering fusion)
 with no query or source text added.
@@ -71,6 +74,11 @@ actual stage length: a ranked-results cutoff of five is the anchor Recall@5.
 These annotations may be incomplete. A missed anchor does not prove every result
 is irrelevant; equivalent evidence must be reviewed and added as an alternative.
 Scores remain channel/fusion/reranker values, never correctness probabilities.
+Enterprise Hybrid keeps the channel union until semantic ranking. The optional
+rank ensemble can reorder results after neural ranking; `rerank_rank` and logits
+describe the underlying neural order, not ensemble order. The earlier mixed-case
+identifier preference has been removed. See
+[Toolset's current ranking contract](../../toolset/README.md).
 
 Compare stages to distinguish branch/fusion misses, source filtering, and loss
 during reranking. Before source validation the metric is **ID matching only**;

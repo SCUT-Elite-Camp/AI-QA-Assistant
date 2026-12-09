@@ -58,11 +58,11 @@ def _row(item, rank):
         chunk = f"{doc}_chunk_{index}"
     row = {"rank": rank, "doc_id": doc, "chunk_id": str(chunk or "")[:512],
            "version_id": str(get("version_id") or get("source_version") or "")[:160]}
-    for key in ("score", "vector_score", "bm25_score", "rerank_score"):
+    for key in ("score", "vector_score", "bm25_score", "rerank_score", "ranking_score"):
         value = get(key)
         if isinstance(value, (int, float)) and math.isfinite(value):
             row[key] = float(value)
-    for key in ("read_status", "rerank_status", "rerank_error"):
+    for key in ("read_status", "rerank_status", "rerank_error", "ranking_policy"):
         if get(key):
             row[key] = _code(get(key))
     return row

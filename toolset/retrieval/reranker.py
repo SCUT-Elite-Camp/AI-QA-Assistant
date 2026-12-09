@@ -46,7 +46,7 @@ def _load_model(path: str, device: str):
 
 
 def rerank(query: str, rows: list[dict], top_k: int, *, text_key: str = "chunk_text",
-           predictor=None) -> list[dict]:
+           predictor=None, pool_limit: int | None = None) -> list[dict]:
     """Rank already scoped candidates; preserve evidence text, hashes and retrieval scores.
 
     Duplicate views are suppressed only within the same source location.
@@ -66,7 +66,10 @@ def rerank(query: str, rows: list[dict], top_k: int, *, text_key: str = "chunk_t
             continue
         seen.add(identity)
         unique.append(dict(row))
-    candidates = unique[:candidate_count(top_k)]
+    # Enterprise Hybrid supplies the union of independently bounded channels.
+    # Do not silently discard its lexical-only tail before semantic ranking.
+    limit = candidate_count(top_k) if pool_limit is None else min(200, max(top_k, pool_limit))
+    candidates = unique[:limit]
     if not candidates:
         return []
     check = BEFORE_RERANK.get()

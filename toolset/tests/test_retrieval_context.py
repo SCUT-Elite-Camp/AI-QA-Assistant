@@ -23,3 +23,17 @@ def test_neighbor_cannot_cross_source_version_or_section():
                     {'read_status':'retrieval_hit'}, {'chunk_text':'x'*2001}]:
         neighbor = row('two');neighbor.update(changes)
         assert 'context_chunks' not in attach_context([first], lambda parent, key: neighbor)[0]
+
+
+def test_table_completion_remains_bounded_and_rejects_cross_version():
+    first = row('one', table_id='table')
+    candidates = {f'part-{i}': row(f'part-{i}', table_id='table') for i in range(5)}
+    for item in candidates.values():
+        item['chunk_text'] = 'a' * 1500
+    candidates['part-0']['version_id'] = 'other-version'
+    result = attach_context([first], lambda parent, key: candidates.get(key),
+                            related_ids=lambda parent: list(candidates))
+    context = result[0]['context_chunks']
+    assert len(context) == 2
+    assert sum(len(item['chunk_text']) for item in context) <= 4000
+    assert all(item['version_id'] == 'v1' for item in context)

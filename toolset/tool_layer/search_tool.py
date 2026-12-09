@@ -12,6 +12,7 @@ from data_persistence.vector import matches_filters, normalize_filters
 from .base_tool import BaseTool
 from .evidence_metadata import chunk_metadata, source_metadata
 from retrieval.reranker import candidate_count, enabled as rerank_enabled, rerank
+from retrieval.rank_fusion import ranking_policy, select_ranked
 from data_persistence.content_cache import (current_actor,enabled as cache_enabled,
     get_or_load,file_stamp,load_projection,skip_write,projection_scope)
 from data_persistence.static_resources import resource,RETRIEVAL_RULES,RETRIEVAL_CONSTANTS
@@ -387,6 +388,7 @@ class SearchTool(BaseTool):
                 raw_results = self._focus_scoped_section(query, focused_doc_id, raw_results, count)
             audit_stage("routed_candidates", raw_results)
             results = self._normalize_results(raw_results, filters, float(min_score))
+            results = self._complete_table_candidates(results, filters)
             results = self._rank_results(query, results, top_k)
         except Exception as exc:
             if getattr(exc, "source_access_failure", False):
@@ -422,7 +424,8 @@ class SearchTool(BaseTool):
         try:
             count = self._candidate_count(top_k)
             raw = self._search_internal(query, count, mode, filters)
-            rows = self._rank_results(query, self._normalize_results(raw, filters, float(min_score)), top_k)
+            normalized = self._normalize_results(raw, filters, float(min_score))
+            rows = self._rank_results(query, self._complete_table_candidates(normalized, filters), top_k)
             rows = self._with_context(rows, filters)
         except Exception as exc:
             if getattr(exc, "source_access_failure", False):
@@ -458,16 +461,43 @@ class SearchTool(BaseTool):
             if len(trusted) != len(rows):
                 self.logger.warning('RERANK_UNTRUSTED_HITS_EXCLUDED count=%d', len(rows)-len(trusted))
             rows = trusted
-        return rerank(query, rows, top_k)
+        policy = ranking_policy()
+        rank_count = min(200, len(rows)) if policy == 'ensemble' else top_k
+        if rerank_enabled() and len(rows) > candidate_count(top_k):
+            ranked = rerank(query, rows, rank_count, pool_limit=len(rows))
+        else:
+            ranked = rerank(query, rows, rank_count)
+        return select_ranked(ranked, top_k, policy=policy)
+
+    def _complete_table_candidates(self, rows, filters):
+        if not rerank_enabled():
+            return rows
+        # Row groups must compete on their own text. A title/header hit should
+        # not hide a matching row that fell outside both channel cutoffs.
+        tables = [row for row in rows if row.get('table_id')]
+        seen = {_chunk_key(row) for row in rows}
+        expanded = list(rows)
+        for parent in self._with_context(tables, filters):
+            for context in parent.get('context_chunks', []):
+                key = _chunk_key(context)
+                if context.get('table_id') == parent['table_id'] and key not in seen:
+                    expanded.append(context)
+                    seen.add(key)
+        audit_stage('table_candidates', expanded)
+        return expanded
 
     def _with_context(self, rows, filters):
         from retrieval.context import attach_context
         documents = {}
-        def lookup(parent, neighbor_id):
+        def document_for(parent):
             doc_id = parent['doc_id']
             if doc_id not in documents:
                 documents[doc_id] = self._load_document_meta(doc_id)
-            document = documents[doc_id]
+            return documents[doc_id]
+
+        def lookup(parent, neighbor_id):
+            doc_id = parent['doc_id']
+            document = document_for(parent)
             for chunk in document.get('chunks') or []:
                 if chunk.get('chunk_id') == neighbor_id:
                     raw = {'doc_id':doc_id, 'chunk_index':chunk['index'],
@@ -475,7 +505,20 @@ class SearchTool(BaseTool):
                     normalized = self._normalize_results([raw], filters, 0)
                     return normalized[0] if normalized else None
             return None
-        return attach_context(rows, lookup)
+
+        def related_ids(parent):
+            # A small table is an evidence unit even when ingestion split it
+            # into several row groups. Only follow an explicit current table ID;
+            # never infer relationships across documents or unnamed sections.
+            table_id = parent.get('table_id')
+            if not table_id:
+                return []
+            chunks = [chunk for chunk in document_for(parent).get('chunks') or []
+                      if chunk.get('table_id') == table_id and chunk.get('chunk_id')]
+            chunks.sort(key=lambda chunk: (abs(int(chunk['index']) - parent['chunk_index']), int(chunk['index'])))
+            return [chunk['chunk_id'] for chunk in chunks[:20]]
+
+        return attach_context(rows, lookup, related_ids=related_ids)
 
     def _focus_scoped_section(self, query: str, doc_id: str, raw: List[Dict], top_k: int) -> List[Dict]:
         """Keep the relevant section together after selecting one authorized page."""
@@ -704,7 +747,7 @@ class SearchTool(BaseTool):
         if os.getenv('VECTOR_STORE_BACKEND') == 'sqlite_vec':
             config['sqlite_index_stamp'] = file_stamp(Path(os.environ['SQLITE_VECTOR_PATH']))
         fusion = self._resolve_fusion_config() if (mode == 'hybrid' and self.backend is None) else None
-        return {'actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':fusion['rrf_k'] if fusion else self.rrf_k,
+        return {'candidate_policy':'channel_union_v2_no_entity_rule','actor':actor,'query':query,'top_k':top_k,'mode':mode,'filters':filters,'rrf_k':fusion['rrf_k'] if fusion else self.rrf_k,
                 'catalog':str(self.documents_dir.resolve()),'documents':stamps,'config':config,
                 'bm25':[str(self.bm25_path.resolve()),file_stamp(self.bm25_path)],
                 'ranking_constants':fusion if fusion is not None else (resource('retrieval.constants',RETRIEVAL_CONSTANTS,'constants') if mode=='hybrid' else None),
@@ -768,7 +811,10 @@ class SearchTool(BaseTool):
             return matched_bm25_rows[:top_k]
         if not matched_bm25_rows:
             return vector_rows[:top_k]
-        return _hybrid_search(vector_rows, matched_bm25_rows, top_k, fusion["rrf_k"], lexical_weight)
+        # Preserve each channel's candidates until reranking. RRF still defines
+        # the input/fallback order, but must not eliminate a unique channel hit.
+        pool_size = len(vector_rows) + len(matched_bm25_rows) if rerank_enabled() else top_k
+        return _hybrid_search(vector_rows, matched_bm25_rows, pool_size, fusion["rrf_k"], lexical_weight)
 
     @staticmethod
     def _has_empty_doc_id_allowlist(filters: Dict) -> bool:

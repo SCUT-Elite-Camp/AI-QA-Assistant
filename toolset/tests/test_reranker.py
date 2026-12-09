@@ -31,6 +31,17 @@ def test_invalid_scores_are_visible_degradation(monkeypatch):
     assert result[0]['chunk_text'] == 'Original'
 
 
+def test_explicit_union_limit_is_bounded_even_when_internal_output_count_is_larger(monkeypatch):
+    monkeypatch.setenv('RERANK_ENABLED', 'true')
+    rows = [{'doc_id': f'doc-{i}', 'chunk_text': f'Fact {i}', 'score': .8} for i in range(205)]
+    seen = []
+    def predict(pairs):
+        seen.extend(pairs)
+        return [1] * len(pairs)
+    result = rerank('Question', rows, 205, pool_limit=205, predictor=predict)
+    assert len(seen) == len(result) == 200
+
+
 def test_tool_normalizes_scope_before_model_and_requests_twenty(monkeypatch, tmp_path):
     import json
     monkeypatch.setenv('RERANK_ENABLED', 'true')

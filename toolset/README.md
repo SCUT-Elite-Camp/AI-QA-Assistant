@@ -12,8 +12,11 @@ See [lightweight profile](../docs/access-evidence/lightweight-retrieval.md).
 
 `SearchTool.search` and `search_direct` share a local cross-encoder stage after
 scope filtering and evidence normalization. Each active retrieval channel requests
-20 candidates; Hybrid uses RRF to select a 20-item pool, suppresses same-document,
-same-version duplicate text, and ranks query/passage pairs to return TopK (default 5).
+20 candidates by default; Hybrid preserves the channel union (up to 40 before
+table completion), orders it with RRF, suppresses same-document, same-version
+duplicate text, and reranks before returning TopK (default 5). It no longer
+cuts the union back to 20 before reranking. `RETRIEVAL_CANDIDATE_K` overrides
+the per-channel count (1–100); final semantic inference is bounded to 200 items.
 Personal Library uses the same `retrieval.reranker` component. Fast mixed enterprise/
 personal retrieval obtains candidates from both sources and reranks one bounded
 cross-source pool; attachment file context remains separately scoped.
@@ -46,6 +49,32 @@ additional characters per tool response. These retain independent chunk IDs,
 versions and hashes; adapters emit primary hits first, then contextual evidence.
 They are neither concatenated into a new purported source excerpt nor silently
 treated as additional ranked hits. Fast's overall context budget remains in force.
+
+2026-12-09: enterprise search also follows explicit same-document `table_id`
+links within that context budget. Missing row groups can enter the candidate
+pool before reranking, and selected table hits can carry other bounded row groups
+after ranking. Every added chunk is normalized against its current source and
+remains subject to AccessGuard; this does not join unrelated tables or documents.
+Disabling `RETRIEVAL_CONTEXT_ENABLED` disables this expansion too.
+
+The first repair's mixed-case identifier preference has been removed. Query
+spelling, product names and dataset labels do not select a ranking strategy.
+`RETRIEVAL_RANKING_POLICY=ensemble` is the enterprise default after the frozen
+three-domain NanoBEIR comparison. It combines the hybrid retrieval rank and cross-encoder rank with equal
+reciprocal-rank votes, using a fixed constant of 60. It uses no question labels,
+entity dictionaries, document-format exceptions or score-scale comparisons.
+It needs the full bounded reranked pool, not only neural TopK. Missing/degraded
+neural scores preserve retrieval fallback order and do not create synthetic votes.
+`RERANK_ENABLED=false` still disables neural inference, including this ensemble.
+
+`score`, `retrieval_score`, `retrieval_rank`, `rerank_score` and `rerank_rank`
+retain their existing meaning. `ranking_score` is the optional ensemble RRF value;
+`ranking_policy` and `final_rank` describe the final order. None is a calibrated
+answer-confidence measure. Set `RETRIEVAL_RANKING_POLICY=neural` for the explicit
+pure-reranker baseline. The comparison supports this limited default change,
+not a guarantee for every dataset, language or multi-hop task. Personal Library
+and mixed-source second-stage ranking are unchanged. See the
+[cross-domain validation](../docs/testing/quality/general-retrieval-20261209.md).
 
 `toolset` 保存 Agent 可调用的工具，以及应用和数据导入流程使用的检索基础模块。
 

@@ -1,0 +1,50 @@
+{
+  "status": "frozen_before_scoring",
+  "datasets": [
+    "zeta-alpha-ai/NanoSciFact",
+    "zeta-alpha-ai/NanoFiQA2018",
+    "zeta-alpha-ai/NanoNFCorpus"
+  ],
+  "selection_reason": "Three distinct public domains: scientific claims, financial questions, biomedical retrieval. Use every supplied query and the complete supplied Nano corpus. No product-name/case heuristics.",
+  "comparisons": [
+    "bm25",
+    "dense",
+    "hybrid_rrf",
+    "neural_only",
+    "ensemble_rrf"
+  ],
+  "per_channel_candidates": 20,
+  "hybrid_rrf_k": 30,
+  "ensemble_rrf_k": 60,
+  "ensemble_weights": [
+    1,
+    1
+  ],
+  "ensemble_inputs": [
+    "hybrid_retrieval_rank",
+    "neural_rank"
+  ],
+  "top_k": [
+    5,
+    10
+  ],
+  "metrics": [
+    "nDCG@10",
+    "Recall@5",
+    "MRR@10",
+    "candidate_recall"
+  ],
+  "promotion_rule": "Promote ensemble only if macro nDCG@10 and Recall@5 do not decrease versus neural_only, and no individual domain loses more than 0.02 absolute nDCG@10. Otherwise keep opt-in. No tuning on these labels.",
+  "models": [
+    "local existing bge-small-en-v1.5",
+    "local existing ms-marco-MiniLM-L6-v2"
+  ],
+  "inference": "local only; no answer model or judge API",
+  "limits": "Nano subsets do not certify full BEIR performance, multi-hop completeness, arbitrary languages, or production ACL/BFF acceptance.",
+  "dataset_revisions": {
+    "zeta-alpha-ai/NanoSciFact": "309f1d1ae3ae2e092444a8a0c25bed59b82318bc",
+    "zeta-alpha-ai/NanoFiQA2018": "4163ba032953d5044a7a6244261413f609c14342",
+    "zeta-alpha-ai/NanoNFCorpus": "dd542a7efb9ad2136b9e00768b60fca9038f8156"
+  },
+  "reproduction_note": "Copy of the pre-scoring plan with pinned source revisions added for reproduction. Original frozen plan and runtime results remain local; no qrels or source passages are included."
+}

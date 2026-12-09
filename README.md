@@ -112,6 +112,13 @@ Install the pinned reranker weights before startup; see [Toolset configuration](
 Existing data needs a separate index rebuild before switching; a code update alone does not
 change old chunks. Source permission, version/hash and Reader checks remain required.
 
+2026-12-09: enterprise retrieval preserves both channels' candidates until
+reranking and expands explicitly linked table row groups within bounded context.
+The initial mixed-case identifier preference has been removed. A query-independent
+rank-ensemble policy is now the enterprise default after a frozen three-domain
+comparison; pure neural ranking remains an explicit baseline. These query-time changes do not rebuild or replace
+indexes. See [Toolset](toolset/README.md) for ordering and limits.
+
 Latest desktop refinements and verification limits are recorded in the [2026-10-13 desktop retest](docs/testing/ui/desktop-ui-retest-20261013.md).
 
 ## CI and dependency compatibility
